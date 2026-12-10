@@ -54,7 +54,8 @@ data class Wall(
     val outH: Int,
     val dock: GlassParams,         // a dock (posição, vidro, enquadramento) DESTE wallpaper
     val rev: Int = 0,              // sobe a cada "Trocar foto" (força a interface a recarregar a miniatura)
-    val lock: LockWallpaper? = null
+    val lock: LockWallpaper? = null,
+    val dockEnabled: Boolean = true
 )
 
 data class Album(val id: String, val name: String, val kind: Kind, val slide: Boolean = false)
@@ -199,6 +200,7 @@ class Store private constructor(private val app: Context) {
                     outMode = OutMode.valueOf(o.optString("outMode", "AUTO")),
                     outW = o.optInt("outW"), outH = o.optInt("outH"),
                     dock = o.optJSONObject("dock")?.let { glassFromJson(it) } ?: GlassParams(),
+                    dockEnabled = o.optBoolean("dockEnabled", true),
                     lock = o.optJSONObject("lock")?.let { runCatching { lockFromJson(it) }.getOrNull() },   // lock inválido: perde só o bloqueio, não o wallpaper
                     rev = o.optInt("rev", 0)
                 )
@@ -223,6 +225,7 @@ class Store private constructor(private val app: Context) {
             JSONObject().put("id", w.id).put("kind", w.kind.name).put("name", w.name).put("addedAt", w.addedAt)
                 .put("albumId", w.albumId ?: JSONObject.NULL).put("origW", w.origW).put("origH", w.origH)
                 .put("outMode", w.outMode.name).put("outW", w.outW).put("outH", w.outH).put("dock", w.dock.toJson()).put("rev", w.rev)
+                .put("dockEnabled", w.dockEnabled)
                 .put("lock", w.lock?.toJson() ?: JSONObject.NULL)
         }))
         root.put("albums", JSONArray(_albums.value.map {

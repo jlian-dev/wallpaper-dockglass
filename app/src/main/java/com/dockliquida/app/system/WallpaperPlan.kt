@@ -13,6 +13,6 @@ internal fun wallpaperSteps(wall: Wall, homeParams: GlassParams, target: WallTar
     return targets.map { destination ->
         val isLock = split && destination == WallTarget.LOCK
         WallpaperStep(destination, if (isLock) config?.imageId ?: wall.id else wall.id,
-            if (isLock) config?.params ?: homeParams else homeParams, !isLock)
+            if (isLock) config?.params ?: homeParams else homeParams, wall.dockEnabled && !isLock)
     }
 }

@@ -50,4 +50,19 @@ class WallpaperPlanTest {
         assertEquals(2, steps.size)
         assertFalse(steps.last().withDock)
     }
+
+    @Test fun disablingDockChangesOnlyTheGlassForEveryDestination() {
+        val configurations = listOf(null, LockWallpaper(enabled = false, params = lock),
+            LockWallpaper(params = lock), LockWallpaper(imageId = "lock_other", params = lock))
+        for (debug in listOf(false, true)) {
+            for (config in configurations) {
+                val visible = wall(config)
+                val hidden = visible.copy(dockEnabled = false)
+                for (target in WallTarget.values()) {
+                    val expected = wallpaperSteps(visible, home, target, debug).map { it.copy(withDock = false) }
+                    assertEquals(expected, wallpaperSteps(hidden, home, target, debug))
+                }
+            }
+        }
+    }
 }

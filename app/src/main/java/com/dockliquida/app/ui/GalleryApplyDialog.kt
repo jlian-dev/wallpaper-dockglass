@@ -100,9 +100,9 @@ internal fun GalleryApplyDialog(
                     CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
                     Text("Preparando o papel de parede…")
                 } else {
-                    Text(if (com.dockliquida.app.BuildConfig.DEBUG || vm.store.wall(wallId)?.lock?.enabled == true)
-                        "Inicial com Dock; bloqueio usa a foto e os ajustes salvos no editor."
-                    else "Escolha onde aplicar a imagem selecionada com a Dock salva.")
+                    Text(if (vm.store.wall(wallId)?.lock?.enabled == true)
+                        "A tela de bloqueio usa a foto e o enquadramento salvos na aba Base."
+                    else "Escolha onde aplicar este wallpaper.")
                     AnimatedVisibility(
                         visible = error != null,
                         enter = fadeIn(tween(180)) + expandVertically(tween(220)),

@@ -57,6 +57,7 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
 
     // ---- estado visível pela interface ----
     var wall by mutableStateOf<Wall?>(null); private set
+    val dockEnabled: Boolean get() = wall?.dockEnabled == true
     var params by mutableStateOf(GlassParams()); private set
     var outMode by mutableStateOf(OutMode.AUTO); private set
     var outW by mutableIntStateOf(0); private set
@@ -191,7 +192,8 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
     private var boxW = 0f; private var boxH = 0f                      // tamanho da área da prévia na tela (px)
 
     // ---- renderização em segundo plano: só o pedido MAIS RECENTE importa (CONFLATED) ----
-    private class Req(val img: LoadedImage, val outW: Int, val outH: Int, val p: GlassParams, val factor: Double, val version: Long)
+    private class Req(val img: LoadedImage, val outW: Int, val outH: Int, val p: GlassParams, val factor: Double,
+                      val withDock: Boolean, val version: Long)
     @Volatile private var renderVersion = 0L
     private var imageLoadVersion = 0L
     private val requests = Channel<Req?>(Channel.CONFLATED)
@@ -205,7 +207,7 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
                 }
                 if (r.version != renderVersion) continue
                 val bmp = try {
-                    pipeline.render(r.img, r.outW, r.outH, r.p, r.factor)
+                    pipeline.render(r.img, r.outW, r.outH, r.p, r.factor, withDock = r.withDock)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: OutOfMemoryError) {
@@ -285,12 +287,15 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
         saveJob?.cancel()
         saveJob = viewModelScope.launch { delay(400); saveNow() }      // 400 ms depois da última mudança
     }
-    private fun saveNow() {
-        val w = wallRef ?: return
-        val updated = w.copy(dock = params, outMode = outMode, outW = outW, outH = outH, lock = lockConfig)
+    private fun editedWall(w: Wall): Wall =
+        w.copy(dock = params, outMode = outMode, outW = outW, outH = outH, lock = lockConfig)
+
+    private fun saveNow(): Wall? {
+        val updated = editedWall(wallRef ?: return null)
         wallRef = updated                                              // (antes isto mudava o estado e recompunha o painel inteiro a cada salvamento)
         store.update(updated)
-        prefs.saveLastDock(params, outW, outH)                        // "reutilizar as configurações anteriores"
+        if (updated.dockEnabled) prefs.saveLastDock(params, outW, outH)
+        return updated
     }
 
     // =====================================================================  prévia
@@ -320,7 +325,7 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
             settleJob?.cancel()
             settleJob = viewModelScope.launch { delay(220); requestRender(false) }
         }
-        requests.trySend(Req(img, outW, outH, params, f, renderVersion))
+        requests.trySend(Req(img, outW, outH, params, f, dockEnabled, renderVersion))
     }
 
     /** Geometria da imagem dentro da caixa (para converter toques em pixels de saída): escala, deslocamento X e Y. */
@@ -332,6 +337,26 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
     }
 
     // =====================================================================  alterações
+    fun changeDockEnabled(enabled: Boolean) {
+        val previous = wallRef ?: return
+        if (previous.dockEnabled == enabled) return
+
+        // Inclui o último ajuste mesmo se a chave for tocada antes do salvamento de 400 ms.
+        val current = if (saveJob?.isActive == true) {
+            saveJob?.cancel()
+            if (previous.dockEnabled) prefs.saveLastDock(params, outW, outH)
+            editedWall(previous)
+        } else previous
+        val updated = current.copy(dockEnabled = enabled)
+        wallRef = updated
+        wall = updated
+        params = prefs.dockFor(updated)
+        settleJob?.cancel()
+        renderVersion++
+        requestRender()
+        store.update(updated)
+    }
+
     /** Aplica uma mudança nos parâmetros, redesenha e agenda o salvamento. */
     fun update(clearStyle: Boolean = true, f: (GlassParams) -> GlassParams) {
         params = f(params)
@@ -371,6 +396,7 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
 
     /** O toque começou em cima da dock? (com uma folga de 24 px para ficar fácil de pegar) */
     fun hitDock(xOut: Float, yOut: Float): Boolean {
+        if (!dockEnabled) return false
         val p = params
         val left = outW / 2f + p.x - p.w / 2f
         val slop = 24f
@@ -413,6 +439,7 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
             busy = "Trocando a foto…"
             try {
                 val size = store.replaceFile(w.id, uri) ?: throw IllegalStateException("O arquivo escolhido não é uma imagem.")
+                if (loadVersion != imageLoadVersion || wallRef?.id != w.id) return@launch
                 val fresh = store.wall(w.id) ?: w                              // versão com a miniatura/dimensões novas
                 wallRef = fresh; wall = fresh
                 params = params.copy(zoom = 100, panX = 0, panY = 0)
@@ -431,6 +458,7 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
 
     // =====================================================================  alinhar sobre a tela inicial (overlay)
     fun startOverlay() {
+        if (!dockEnabled) return
         if (!DockOverlay.hasPermission(ctx)) {
             DockOverlay.requestPermission(ctx)
             message = "Ative \"Exibir sobre outros apps\", volte ao app e toque em Alinhar de novo."
@@ -443,7 +471,7 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
     }
 
     fun applyOverlay(r: OverlayResult) {
-        update { it.copy(x = r.x, y = r.y, w = r.w, h = r.h, r = r.r) }
+        if (dockEnabled) update { it.copy(x = r.x, y = r.y, w = r.w, h = r.h, r = r.r) }
         DockOverlay.consumeResult()
     }
 
@@ -511,23 +539,20 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
 
     /** Gera o PNG em tamanho cheio (ou 2×) e salva em Imagens/Dock Líquida. */
     fun exportPng(hires: Boolean) {
-        val w = wallRef ?: return
-        saveJob?.cancel(); saveNow()
+        saveJob?.cancel()
+        val w = saveNow() ?: return
+        val factor = if (hires) hiresFactor() else 1.0
         viewModelScope.launch {
             busy = "Gerando imagem…"
             try {
-                val exportW = outW
-                val exportH = outH
-                val exportParams = params
-                val factor = if (hires) hiresFactor() else 1.0
                 val base = w.name.substringBeforeLast('.').take(40)
                 val name = "DockLiquida_${base}_${System.currentTimeMillis() / 1000}.png"
                 withContext(Dispatchers.IO) {
-                    val bmp = WallpaperRenderer.renderFull(store.file(w.id), exportW, exportH, exportParams, factor)
+                    val bmp = WallpaperRenderer.renderFull(store.file(w.id), w.outW, w.outH, w.dock, factor, withDock = w.dockEnabled)
                         ?: throw IllegalStateException("Não foi possível gerar a imagem.")
                     try { Actions.saveToGallery(ctx, bmp, name) } finally { bmp.recycle() }
                 }
-                message = "Salvo em Imagens › Dock Líquida (${(exportW * factor).roundToInt()} px de largura)"
+                message = "Salvo em Imagens › Dock Líquida (${(w.outW * factor).roundToInt()} px de largura)"
             } catch (e: CancellationException) { throw e
             } catch (e: Throwable) { message = "Falha ao salvar: ${e.message}" } finally { busy = null }
         }
@@ -535,20 +560,16 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
 
     /** Aplica direto como papel de parede, sem baixar nem salvar. */
     fun applyWallpaper(target: WallTarget) {
-        val w = wallRef ?: return
         if (busy != null) return
-        val applyW = outW
-        val applyH = outH
-        val applyParams = params
-        val applyWall = w.copy(outW = applyW, outH = applyH, dock = applyParams, lock = lockConfig)
-        saveJob?.cancel(); saveNow()
+        saveJob?.cancel()
+        val w = saveNow() ?: return
         viewModelScope.launch {
             busy = "Aplicando wallpaper…"
             try {
                 withContext(Dispatchers.Default) {
                     val operationContext = currentCoroutineContext()
                     synchronized(com.dockliquida.app.system.RotationWorker.applyLock) {
-                        Actions.applyWall(ctx, store, applyWall, applyParams, target) {
+                        Actions.applyWall(ctx, store, w, w.dock, target) {
                             operationContext.ensureActive()
                             true
                         }

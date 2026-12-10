@@ -120,7 +120,7 @@ class PreviewPipeline {
     var lastW = 0; private set
     var lastH = 0; private set
 
-    fun render(img: LoadedImage, outW: Int, outH: Int, params: GlassParams, factor: Double): Bitmap {
+    fun render(img: LoadedImage, outW: Int, outH: Int, params: GlassParams, factor: Double, withDock: Boolean = true): Bitmap {
         val W = max(8, (outW * factor).roundToInt()); val H = max(8, (outH * factor).roundToInt())
         lastW = W; lastH = H
         val p = params.scaled(factor)                                  // medidas em px acompanham a escala da prévia
@@ -129,11 +129,13 @@ class PreviewPipeline {
             base = WallpaperRenderer.buildBase(img.bitmap, img.origW, img.origH, W, H, p); baseKey = bKey
             glassKey = ""                                              // fundo mudou: o vidro precisa ser refeito
         }
+        val pixels = checkNotNull(base)
+        if (!withDock) return Bitmap.createBitmap(pixels, W, H, Bitmap.Config.ARGB_8888)
         val gKey = bKey + "|" + p.blur
         if (gKey != glassKey || bg == null) {
-            bg = engine.buildBackground(base!!, W, H, p.blur.toDouble(), Region(0, 0, W, H)); glassKey = gKey
+            bg = engine.buildBackground(pixels, W, H, p.blur.toDouble(), Region(0, 0, W, H)); glassKey = gKey
         }
-        val canvas = base!!.copyOf()                                   // base fica intacta para o próximo quadro
+        val canvas = pixels.copyOf()                                   // base fica intacta para o próximo quadro
         engine.renderDock(canvas, W, H, p, bg!!)
         return Bitmap.createBitmap(canvas, W, H, Bitmap.Config.ARGB_8888)
     }

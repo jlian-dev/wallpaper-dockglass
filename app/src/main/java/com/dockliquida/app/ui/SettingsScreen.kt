@@ -81,6 +81,7 @@ fun SettingsScreen(vm: AppVM, bottomPad: Dp) {
     val individual by p.individual.collectAsState(); val glassFull by p.glassFull.collectAsState()
     val dynamicColors by p.dynamicColors.collectAsState()
     val rotOn by p.rotOn.collectAsState(); val hours by p.rotHours.collectAsState(); val target by p.rotTarget.collectAsState()
+    val order by p.rotationOrder.collectAsState()
     val walls by vm.store.walls.collectAsState()
     // A fila depende das imagens E dos álbuns marcados no slideshow: sem observar os álbuns, o número ficava desatualizado
     // ao ligar/desligar um álbum do slideshow.
@@ -253,6 +254,9 @@ fun SettingsScreen(vm: AppVM, bottomPad: Dp) {
         SectionCard("Troca automática", Modifier.cascadeIn(3)) {
             SwitchRow("Trocar sozinho", if (queue == 0) "Nenhuma imagem na fila: adicione imagens à galeria automática (ou aos álbuns marcados no slideshow)" else "Funciona com o app fechado · $queue imagem(ns) na fila", rotOn) {
                 p.setRotOn(it); if (it) RotationWorker.schedule(ctx, hours) else RotationWorker.cancel(ctx)
+            }
+            SwitchRow("Ordem personalizada", "Escolha a sequência em Galeria automática › Escolher ordem.", order.enabled) {
+                p.setRotationOrder(enabled = it)
             }
             SwitchRow("Sem economia de bateria", "O Android costuma atrasar as trocas com o app fechado. Ligue para ele não limitar este app (gasta um pouco mais de bateria)", batteryFree) { want ->
                 try {

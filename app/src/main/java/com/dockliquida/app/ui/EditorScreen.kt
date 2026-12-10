@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +61,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
@@ -83,6 +85,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -193,13 +196,17 @@ fun EditorScreen(vm: EditorVM, wallId: String, onClose: () -> Unit) {
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Importar Dock") },
+                                            enabled = vm.dockEnabled,
                                             leadingIcon = { Icon(PopupIcons.Folder, null, Modifier.size(18.dp)) },
                                             onClick = { menu = false; importDock.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
                                         )
                                     }
                                 }
                             }
-                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp).navigationBarsPadding()) {
+                            val baseScroll = rememberScrollState()
+                            val dockScroll = rememberScrollState()
+                            Column(Modifier.weight(1f).verticalScroll(if (tab == "dock") dockScroll else baseScroll)
+                                .padding(horizontal = 16.dp, vertical = 6.dp).navigationBarsPadding()) {
                                 // Troca de painel: o novo desliza para dentro e o antigo para fora, na direção da aba (e a altura se ajusta).
                                 AnimatedContent(
                                     targetState = tab,
@@ -259,7 +266,8 @@ fun EditorScreen(vm: EditorVM, wallId: String, onClose: () -> Unit) {
                     enter = fadeIn(tween(200)) + expandVertically(tween(240, easing = FastOutSlowInEasing)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(200, easing = FastOutSlowInEasing))
                 ) {
-                    Text("Inicial com Dock • Bloqueio com sua edição independente, sem Dock", style = MaterialTheme.typography.bodyMedium)
+                    val home = if (vm.dockEnabled) "Inicial com Dock" else "Inicial sem Dock"
+                    Text("$home · Bloqueio sem Dock", style = MaterialTheme.typography.bodyMedium)
                 }
                 WallTarget.values().forEach { target ->
                     val active = targetSelected == target
@@ -372,7 +380,7 @@ private fun PreviewArea(vm: EditorVM, modifier: Modifier) {
             Box(
                 Modifier.fillMaxSize()
                     .onSizeChanged { vm.setBox(it.width.toFloat(), it.height.toFloat()) }
-                    .pointerInput(vm) {
+                    .pointerInput(vm, vm.dockEnabled) {
                         // Arrastar a dock move a dock; arrastar o resto move o papel de parede; pinça dá zoom.
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -555,6 +563,25 @@ private fun BasePanel(vm: EditorVM, onSwapPhoto: () -> Unit) {
 // ============================================================================================ aba DOCK
 @Composable
 private fun DockPanel(vm: EditorVM) {
+    val enabled = vm.dockEnabled
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .toggleable(value = enabled, role = Role.Switch, onValueChange = vm::changeDockEnabled)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Usar Dock neste wallpaper", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Switch(checked = enabled, onCheckedChange = null)
+        }
+    }
+    if (!enabled) return
+
     val p = vm.params
     SectionCard("Posição da dock (precisão de 1 px)") {
         Button(

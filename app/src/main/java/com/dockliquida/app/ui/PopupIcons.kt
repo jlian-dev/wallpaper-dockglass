@@ -20,7 +20,11 @@ object PopupIcons {
     val Delete by lazy { icon("Delete", "M16,9v10H8V9h8m-1.5,-6h-5l-1,1H5v2h14V4h-3.5l-1,-1zM18,7H6v12c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7z") }
     val Check by lazy { icon("Check", "M9,16.17l-3.88,-3.88L3.71,13.7 9,19l12,-12 -1.41,-1.41L9,16.17z") }
 
-    // Ícones exclusivos para as ações do editor e do seletor de destino.
+    // Três ícones de aplicativos apoiados na bandeja da tela inicial.
+    val Dock by lazy {
+        icon("Dock", "M3,7h5v5H3zM9.5,7h5v5h-5zM16,7h5v5h-5z" +
+            "M1,13h2v2a3,3 0,0 0,3 3h12a3,3 0,0 0,3 -3v-2h2v2a5,5 0,0 1,-5 5H6a5,5 0,0 1,-5 -5z")
+    }
     val Lock by lazy { icon("Lock", "M18,8h-1V6a5,5 0,0 0,-10 0v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM9,6a3,3 0,0 1,6 0v2H9V6zM18,20H6V10h12v10z") }
     val Save by lazy { icon("Save", "M17,3H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V7l-4,-4zM12,19a3,3 0,1 1,0 -6a3,3 0,0 1,0 6zM6,4h9v5H6V4z") }
     val Folder by lazy { icon("Folder", "M10,4l2,2h8c1.1,0 2,0.9 2,2v11c0,1.1 -0.9,2 -2,2H4c-1.1,0 -2,-0.9 -2,-2V6c0,-1.1 0.9,-2 2,-2h6z") }

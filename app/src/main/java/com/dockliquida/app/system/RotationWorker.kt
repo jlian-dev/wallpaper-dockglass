@@ -79,6 +79,9 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
         private const val KEY_LAST_ID = "lastId"   // ID da última imagem aplicada com sucesso
         private const val KEY_BATTERY_FREE = "batteryFree" // última situação vista da isenção de bateria (ver ensureScheduled)
         private const val KEY_LAST_ADDED = "lastAddedAt" // data de inclusão dessa imagem (referência se ela for apagada depois)
+        private const val KEY_ORDER_REVISION = "orderRevision"
+        private const val KEY_ORDER_LAST = "orderLastId"
+        private const val KEY_ORDER_NEXT = "orderNextId"
         private const val MAX_RETRIES = 3          // tentativas extras por ciclo quando o sistema recusa o wallpaper
         private const val MAX_CANDIDATES = 5       // quantas imagens ruins seguidas pulamos antes de desistir deste ciclo
 
@@ -165,14 +168,20 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
         private fun applyLocked(app: Context, shouldContinue: () -> Boolean): RotationOutcome {
             val store = Store.get(app)
             val prefs = Prefs.get(app)
-            val queue = store.rotationQueue()
+            val eligible = store.rotationQueue()
+            val order = prefs.rotationOrder.value
+            val manual = order.customQueue(eligible)
+            val queue = manual ?: eligible
             if (queue.isEmpty()) {
                 Log.i(TAG, "Sem imagens na galeria automática; nenhuma troca realizada")
                 return RotationOutcome.NO_IMAGES
             }
 
             val sp = app.getSharedPreferences(SP, Context.MODE_PRIVATE)
-            val start = startIndex(sp, queue)
+            val start = if (manual == null) startIndex(sp, queue) else order.startIndex(
+                queue, sp.getString(KEY_ORDER_REVISION, null), sp.getString(KEY_ORDER_LAST, null),
+                sp.getString(KEY_ORDER_NEXT, null)
+            )
             val target = WallTarget.fromKey(prefs.rotTarget.value)
 
             // Tenta a imagem da vez; se ela estiver ruim, passa para a seguinte (no máximo MAX_CANDIDATES).
@@ -191,11 +200,15 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
 
                 // Só avança a fila quando o Android aceita aplicar o wallpaper. commit() (síncrono) em vez de apply():
                 // este código roda em thread de fundo e o processo pode ser encerrado logo em seguida.
-                sp.edit()
-                    .putString(KEY_LAST_ID, wall.id)
-                    .putLong(KEY_LAST_ADDED, wall.addedAt)
-                    .putInt(KEY_NEXT, (index + 1) % queue.size)
-                    .commit()
+                val next = (index + 1) % queue.size
+                val progress = sp.edit()
+                if (manual == null) {
+                    progress.putString(KEY_LAST_ID, wall.id).putLong(KEY_LAST_ADDED, wall.addedAt).putInt(KEY_NEXT, next)
+                } else {
+                    progress.putString(KEY_ORDER_REVISION, order.revision)
+                        .putString(KEY_ORDER_LAST, wall.id).putString(KEY_ORDER_NEXT, queue[next].id)
+                }
+                progress.commit()
                 Log.i(TAG, "Wallpaper aplicado: ${wall.id} (${index + 1}/${queue.size})")
                 return RotationOutcome.APPLIED
             }

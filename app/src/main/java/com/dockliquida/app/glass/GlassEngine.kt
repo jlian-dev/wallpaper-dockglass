@@ -127,7 +127,7 @@ class GlassEngine {
     }
 
     /** Posição X (esquerda) da dock no quadro de largura `cw`. x = 0 significa "centralizada". */
-    fun dockLeft(cw: Int, p: GlassParams): Int = jsRound(cw / 2.0 + p.x - p.w / 2.0)
+    fun dockLeft(cw: Int, p: GlassParams): Int = p.leftIn(cw)
 
     /**
      * Região do quadro que o vidro precisa enxergar: a dock + margem de refração + margem do desfoque.

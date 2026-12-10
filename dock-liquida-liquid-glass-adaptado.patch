@@ -1,0 +1,44 @@
+--- a/app/src/main/java/com/dockliquida/app/ui/Glass.kt
++++ b/app/src/main/java/com/dockliquida/app/ui/Glass.kt
+@@ -152,11 +152,29 @@
+     val glassLayer = rememberGraphicsLayer()
+     var pos by remember { mutableStateOf(Offset.Zero) }
+     val canBlur = Build.VERSION.SDK_INT >= 31 && backdrop != null
+-    // película: mais leve quando há desfoque real; mais opaca quando é só translucidez
+-    val tint = if (canBlur) (if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.42f)) else cs.surfaceContainerHigh.copy(alpha = 0.92f)
++    // Película: leve quando há desfoque real; mais opaca quando o Android não pode refratar o fundo.
++    val tint = if (canBlur) {
++        if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.38f)
++    } else {
++        cs.surfaceContainerHigh.copy(alpha = 0.90f)
++    }
++    // Borda direcional: brilho branco no alto, quase apagado no meio e reflexo da cor do tema embaixo.
++    // Mantém a paleta dinâmica/Material You, sem fixar o azul de outro projeto.
+     val rim = Brush.linearGradient(
+-        if (dark) listOf(Color.White.copy(alpha = 0.50f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.25f))
+-        else listOf(Color.White.copy(alpha = 1f), Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.70f))
++        colorStops = arrayOf(
++            0f to Color.White.copy(alpha = if (dark) 0.62f else 0.95f),
++            0.40f to Color.White.copy(alpha = if (dark) 0.08f else 0.28f),
++            0.68f to cs.primary.copy(alpha = if (dark) 0.20f else 0.16f),
++            1f to Color.White.copy(alpha = if (dark) 0.34f else 0.72f),
++        )
++    )
++    // Reflexo interno suave: dá volume ao vidro sem acrescentar blur ou animação contínua.
++    val glassHighlight = Brush.verticalGradient(
++        colorStops = arrayOf(
++            0f to Color.White.copy(alpha = if (dark && canBlur) 0.11f else 0.07f),
++            0.48f to Color.Transparent,
++            1f to cs.primary.copy(alpha = if (dark && canBlur) 0.07f else 0.035f),
++        )
+     )
+     Box(
+         modifier
+@@ -175,6 +193,7 @@
+                     drawLayer(glassLayer)
+                 }
+                 drawRect(tint)
++                drawRect(glassHighlight)
+                 drawContent()
+             }
+             .border(1.dp, rim, shape)

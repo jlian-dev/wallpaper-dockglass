@@ -6,7 +6,23 @@ import com.dockliquida.app.glass.GlassParams
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
+
+internal data class SavedDock(val params: GlassParams, val width: Int, val height: Int) {
+    fun atSize(outW: Int, outH: Int): GlassParams =
+        params.resized(outW.toDouble() / width, outH.toDouble() / height)
+}
+
+/** Mantém o enquadramento da foto ao usar a geometria e o vidro da Dock compartilhada. */
+internal fun Wall.homeDock(shared: SavedDock?): GlassParams {
+    if (!dockEnabled || shared == null) return dock
+    return shared.atSize(outW, outH).copy(zoom = dock.zoom, panX = dock.panX, panY = dock.panY, wpBlur = dock.wpBlur)
+}
+
+internal fun Wall.showsHomeDock(shared: SavedDock?): Boolean =
+    dockEnabled && homeDock(shared).isDockVisibleIn(outW, outH)
 
 /*
  * Prefs.kt
@@ -22,10 +38,12 @@ class Prefs private constructor(ctx: Context) {
     private val _theme = flow(sp.getString("tema", "auto")!!)                 // auto | claro | escuro
     private val _quality = flow(sp.getFloat("qualidade", 1f))                  // 0,6 rápida · 1 normal · 1,6 nítida
     private val _individual = flow(sp.getBoolean("dockIndividual", true))     // cada wallpaper guarda a própria dock
+    private val _savedDock = flow(readSavedDock())
     private val _glassFull = flow(sp.getBoolean("glassFull", false))
     private val _dynamicColors = flow(sp.getBoolean("dynamicColors", true))   // true = Material You; false = cinzas neutros          // barra inferior com vidro mais transparente
     private val _amoled = flow(sp.getBoolean("amoled", false))                // true = fundo preto puro no tema escuro (telas OLED)
     private val _rotOn = flow(sp.getBoolean("trocaAtiva", false))
+    private val _rotationOrder = flow(readRotationOrder())
     private val _rotHours = flow(sp.getInt("trocaHoras", 24))
     private val _rotTarget = flow(sp.getString("trocaAlvo", "home")!!)         // home | lock | both
     private val _lastWall = flow(sp.getString("lastWall", null))               // wallpaper aberto por último (prévia da Home)
@@ -33,10 +51,12 @@ class Prefs private constructor(ctx: Context) {
     val theme: StateFlow<String> = _theme.asStateFlow()
     val quality: StateFlow<Float> = _quality.asStateFlow()
     val individual: StateFlow<Boolean> = _individual.asStateFlow()
+    internal val savedDock = _savedDock.asStateFlow()
     val glassFull: StateFlow<Boolean> = _glassFull.asStateFlow()
     val dynamicColors: StateFlow<Boolean> = _dynamicColors.asStateFlow()
     val amoled: StateFlow<Boolean> = _amoled.asStateFlow()
     val rotOn: StateFlow<Boolean> = _rotOn.asStateFlow()
+    internal val rotationOrder = _rotationOrder.asStateFlow()
     val rotHours: StateFlow<Int> = _rotHours.asStateFlow()
     val rotTarget: StateFlow<String> = _rotTarget.asStateFlow()
     val lastWall: StateFlow<String?> = _lastWall.asStateFlow()
@@ -52,26 +72,47 @@ class Prefs private constructor(ctx: Context) {
     fun setRotTarget(v: String) { _rotTarget.value = v; sp.edit().putString("trocaAlvo", v).apply() }
     fun setLastWall(id: String?) { _lastWall.value = id; sp.edit().putString("lastWall", id).apply() }
 
+    private fun readRotationOrder(): RotationOrder {
+        return try {
+            val raw = sp.getString("rotationOrder", null) ?: return RotationOrder()
+            val obj = JSONObject(raw)
+            val array = obj.getJSONArray("ids")
+            val ids = (0 until array.length()).mapNotNull { array.opt(it) as? String }.distinct()
+            RotationOrder(obj.optBoolean("enabled", false), ids, obj.getString("revision"))
+        } catch (_: Exception) { RotationOrder() }
+    }
+
+    @Synchronized
+    internal fun setRotationOrder(enabled: Boolean? = null, ids: List<String>? = null) {
+        val old = _rotationOrder.value
+        val changed = old.copy(enabled = enabled ?: old.enabled, ids = ids?.distinct() ?: old.ids)
+        if (changed == old) return
+        val next = changed.copy(revision = UUID.randomUUID().toString())
+        val json = JSONObject().put("enabled", next.enabled).put("ids", JSONArray(next.ids)).put("revision", next.revision)
+        sp.edit().putString("rotationOrder", json.toString()).apply()
+        _rotationOrder.value = next
+    }
+
     /**
      * Última dock usada + o tamanho de saída em que ela foi ajustada. Serve para (1) o modo "dock
      * compartilhada" e (2) começar um wallpaper novo já com os seus ajustes de sempre (reescalados).
      */
-    fun lastDock(): Pair<GlassParams, Pair<Int, Int>>? {
-        val s = sp.getString("lastDock", null) ?: return null
+    private fun readSavedDock(): SavedDock? {
         return try {
+            val s = sp.getString("lastDock", null) ?: return null
             val o = JSONObject(s)
-            glassFromJson(o.getJSONObject("dock")) to (o.getInt("outW") to o.getInt("outH"))
+            SavedDock(glassFromJson(o.getJSONObject("dock")), o.getInt("outW"), o.getInt("outH"))
         } catch (e: Exception) { null }
     }
     fun saveLastDock(d: GlassParams, outW: Int, outH: Int) {
         sp.edit().putString("lastDock", JSONObject().put("dock", d.toJson()).put("outW", outW).put("outH", outH).toString()).apply()
+        _savedDock.value = SavedDock(d, outW, outH)
     }
 
     /** Dock inicial para uma saída outW×outH: a última usada reescalada, ou a padrão se não houver. */
     fun initialDock(outW: Int, outH: Int): GlassParams {
-        val (d, size) = lastDock() ?: return GlassParams.initialFor(outW, outH)
-        val (lw, lh) = size
-        return d.resized(outW.toDouble() / lw, outH.toDouble() / lh).copy(zoom = 100, panX = 0, panY = 0)
+        val saved = _savedDock.value ?: return GlassParams.initialFor(outW, outH)
+        return saved.atSize(outW, outH).copy(zoom = 100, panX = 0, panY = 0)
     }
 
     /**
@@ -79,12 +120,7 @@ class Prefs private constructor(ctx: Context) {
      * (a última usada, reescalada para o tamanho dele). O enquadramento (zoom/pan/desfoque do fundo)
      * é SEMPRE do wallpaper.
      */
-    fun dockFor(w: Wall): GlassParams {
-        if (_individual.value) return w.dock
-        val (d, size) = lastDock() ?: return w.dock
-        return d.resized(w.outW.toDouble() / size.first, w.outH.toDouble() / size.second)
-            .copy(zoom = w.dock.zoom, panX = w.dock.panX, panY = w.dock.panY, wpBlur = w.dock.wpBlur)
-    }
+    fun dockFor(w: Wall): GlassParams = w.homeDock(if (_individual.value) null else _savedDock.value)
 
     // ---- backup (.dckl): todas as preferências vão e voltam como JSON, com o tipo de cada valor ----
     fun exportJson(): String {
@@ -104,6 +140,7 @@ class Prefs private constructor(ctx: Context) {
         return o.toString()
     }
 
+    @Synchronized
     fun importJson(json: String) {
         val o = JSONObject(json)
         val e = sp.edit().clear()
@@ -122,7 +159,10 @@ class Prefs private constructor(ctx: Context) {
     }
 
     /** Relê tudo do SharedPreferences e atualiza os fluxos (a interface se redesenha sozinha). */
+    @Synchronized
     fun reload() {
+        _rotationOrder.value = readRotationOrder()
+        _savedDock.value = readSavedDock()
         _theme.value = sp.getString("tema", "auto")!!; _quality.value = sp.getFloat("qualidade", 1f)
         _individual.value = sp.getBoolean("dockIndividual", true); _glassFull.value = sp.getBoolean("glassFull", false)
         _dynamicColors.value = sp.getBoolean("dynamicColors", true); _amoled.value = sp.getBoolean("amoled", false)
@@ -130,8 +170,11 @@ class Prefs private constructor(ctx: Context) {
         _rotTarget.value = sp.getString("trocaAlvo", "home")!!; _lastWall.value = sp.getString("lastWall", null)
     }
 
+    @Synchronized
     fun resetAll() {
         sp.edit().clear().apply()
+        _rotationOrder.value = RotationOrder()
+        _savedDock.value = null
         _theme.value = "auto"; _quality.value = 1f; _individual.value = true; _glassFull.value = false
         _dynamicColors.value = true; _amoled.value = false
         _rotOn.value = false; _rotHours.value = 24; _rotTarget.value = "home"; _lastWall.value = null

@@ -65,6 +65,16 @@ data class GlassParams(
     val bevel: Int = 34,       // largura do bisel: a faixa de borda que entorta a luz (px)
     val shine: Int = 60        // intensidade do brilho especular (0–100)
 ) {
+    internal fun leftIn(frameWidth: Int): Int = jsRound(frameWidth / 2.0 + x - w / 2.0)
+
+    /** Parte do corpo da Dock aparece dentro da imagem de saída, mesmo com um recorte parcial. */
+    internal fun isDockVisibleIn(frameWidth: Int, frameHeight: Int): Boolean {
+        if (frameWidth <= 0 || frameHeight <= 0 || w <= 0 || h <= 0) return false
+        val left = leftIn(frameWidth)
+        return left < frameWidth && left.toLong() + w > 0 &&
+            y < frameHeight && y.toLong() + h > 0
+    }
+
     /**
      * Versão em outra escala (a prévia é desenhada menor que o PNG final). Só as medidas em pixels
      * acompanham a escala; ior, ângulo, zoom e pan não mudam. (= SCALED do script.js)

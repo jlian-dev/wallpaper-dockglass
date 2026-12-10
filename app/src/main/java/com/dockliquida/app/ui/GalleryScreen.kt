@@ -70,6 +70,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -77,6 +79,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.dockliquida.app.data.Album
 import com.dockliquida.app.data.Kind
+import com.dockliquida.app.data.SavedDock
 import com.dockliquida.app.data.Store
 import com.dockliquida.app.data.Wall
 import android.os.SystemClock
@@ -107,6 +110,8 @@ fun GalleryScreen(kind: Kind, vm: AppVM, onOpen: (String) -> Unit, onBack: () ->
     val cs = MaterialTheme.colorScheme
     val allWalls by vm.store.walls.collectAsState()
     val allAlbums by vm.store.albums.collectAsState()
+    val sharedDock = vm.prefs.currentSharedDock()
+    val order by vm.prefs.rotationOrder.collectAsState()
     val albums = remember(allAlbums, kind) { allAlbums.filter { it.kind == kind } }
     val kindWalls = remember(allWalls, kind) {
         allWalls.filter { it.kind == kind }.sortedByDescending { it.addedAt }
@@ -186,6 +191,11 @@ fun GalleryScreen(kind: Kind, vm: AppVM, onOpen: (String) -> Unit, onBack: () ->
                     }
                     HorizontalDivider()
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (order.enabled) {
+                            FilledTonalButton(onClick = { pick = "order" }, enabled = kindWalls.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                                Text("Escolher ordem")
+                            }
+                        }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Slideshow", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                             Text("Até 2 álbuns", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
@@ -293,7 +303,7 @@ fun GalleryScreen(kind: Kind, vm: AppVM, onOpen: (String) -> Unit, onBack: () ->
                             onLongClick = { selected = if (on) selected - w.id else selected + w.id }
                         )
                 ) {
-                    Thumb(vm.store.thumb(w.id), Modifier.fillMaxSize(), revision = w.rev)
+                    WallpaperThumbnail(w, vm.store, sharedDock, Modifier.fillMaxSize())
                     AnimatedVisibility(
                         visible = on,
                         modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
@@ -319,9 +329,18 @@ fun GalleryScreen(kind: Kind, vm: AppVM, onOpen: (String) -> Unit, onBack: () ->
     }
 
     // ---- seletor de imagens que já estão no app ----
-    if (pick == "app") WallPickerDialog("Adicionar ao álbum", allWalls.filter { it.kind == kind && it.albumId != albumId }, vm.store,
+    if (pick == "order" && kind == Kind.ROTATION && order.enabled) {
+        val candidates = remember(kindWalls, order) {
+            val byDate = kindWalls.sortedBy { it.addedAt }
+            order.customQueue(byDate) ?: byDate
+        }
+        WallPickerDialog("Ordem de troca", candidates, vm.store, sharedDock, initialOrder = order.ids,
+            onConfirm = { ids -> vm.prefs.setRotationOrder(ids = ids); pick = "" },
+            onDismiss = { pick = "" })
+    }
+    if (pick == "app") WallPickerDialog("Adicionar ao álbum", allWalls.filter { it.kind == kind && it.albumId != albumId }, vm.store, sharedDock,
         onConfirm = { ids -> vm.store.assignAlbum(ids, albumId); pick = "" }, onDismiss = { pick = "" })
-    if (pick == "fixed") WallPickerDialog("Importar da galeria fixa", allWalls.filter { it.kind == Kind.FIXED }, vm.store,
+    if (pick == "fixed") WallPickerDialog("Importar da galeria fixa", allWalls.filter { it.kind == Kind.FIXED }, vm.store, sharedDock,
         onConfirm = { ids -> vm.copyTo(ids, Kind.ROTATION, albumId) { n -> Toast.makeText(ctx, "$n imagem(ns) importada(s).", Toast.LENGTH_SHORT).show() }; pick = "" },
         onDismiss = { pick = "" })
 
@@ -366,33 +385,51 @@ fun GalleryScreen(kind: Kind, vm: AppVM, onOpen: (String) -> Unit, onBack: () ->
 
 /** Tela cheia para escolher várias imagens que já estão no app (Material 3). */
 @Composable
-private fun WallPickerDialog(title: String, candidates: List<Wall>, store: Store, onConfirm: (Set<String>) -> Unit, onDismiss: () -> Unit) {
+private fun WallPickerDialog(
+    title: String, candidates: List<Wall>, store: Store, sharedDock: SavedDock?,
+    initialOrder: List<String>? = null, onConfirm: (List<String>) -> Unit, onDismiss: () -> Unit
+) {
     val cs = MaterialTheme.colorScheme
-    var sel by remember { mutableStateOf(setOf<String>()) }
+    val ordering = initialOrder != null
+    var sel by remember(title) { mutableStateOf(initialOrder.orEmpty()) }
+    val candidateIds = remember(candidates) { candidates.mapTo(HashSet()) { it.id } }
+    val selection = remember(sel, candidateIds) { sel.filter { it in candidateIds } }
+    val positions = remember(selection) { selection.withIndex().associate { (index, id) -> id to index + 1 } }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().padding(16.dp), shape = RoundedCornerShape(28.dp), color = cs.surfaceContainerHigh) {
             Column {
-                Text(title, Modifier.padding(20.dp), style = MaterialTheme.typography.titleLarge)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    if (ordering) TextButton(onClick = { sel = emptyList() }, enabled = selection.isNotEmpty()) { Text("Limpar") }
+                }
+                if (ordering) Text(
+                    "Toque nas fotos na ordem de troca. As demais entram depois, da mais antiga à mais recente. Os álbuns marcados no slideshow continuam valendo.",
+                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), style = MaterialTheme.typography.bodySmall
+                )
                 if (candidates.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Nenhuma imagem disponível.", color = cs.onSurfaceVariant) }
                 else LazyVerticalGrid(
                     GridCells.Adaptive(96.dp), Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(candidates, key = { it.id }) { w ->
-                        val on = w.id in sel
+                        val position = positions[w.id]
+                        val on = position != null
                         val shape = RoundedCornerShape(16.dp)
                         val borderColor by animateColorAsState(if (on) cs.primary else cs.outlineVariant, tween(180), label = "pickBorderColor")
                         val borderWidth by animateDpAsState(if (on) 3.dp else 1.dp, tween(180), label = "pickBorderWidth")
-                        Box(Modifier.pressScale(0.96f).aspectRatio(0.62f).clip(shape).border(borderWidth, borderColor, shape).clickable { sel = if (on) sel - w.id else sel + w.id }) {
-                            Thumb(store.thumb(w.id), Modifier.fillMaxSize(), revision = w.rev)
+                        Box(Modifier.pressScale(0.96f).aspectRatio(0.62f).clip(shape).border(borderWidth, borderColor, shape)
+                            .clickable { sel = if (w.id in sel) sel - w.id else sel + w.id }
+                            .semantics { if (ordering) stateDescription = if (position != null) "Posição $position" else "Sem posição definida" }) {
+                            WallpaperThumbnail(w, store, sharedDock, Modifier.fillMaxSize())
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = on,
                                 modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
                                 enter = scaleIn(spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(120)),
                                 exit = scaleOut(tween(120)) + fadeOut(tween(120))
                             ) {
-                                Box(Modifier.size(26.dp).clip(CircleShape).background(cs.primary), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = cs.onPrimary)
+                                Box(Modifier.height(26.dp).widthIn(min = 26.dp).clip(CircleShape).background(cs.primary).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                                    if (ordering) Text(position?.toString().orEmpty(), style = MaterialTheme.typography.labelMedium, color = cs.onPrimary)
+                                    else Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = cs.onPrimary)
                                 }
                             }
                         }
@@ -400,7 +437,9 @@ private fun WallPickerDialog(title: String, candidates: List<Wall>, store: Store
                 }
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onDismiss) { Text("Cancelar") }
-                    Button(onClick = { onConfirm(sel) }, enabled = sel.isNotEmpty(), modifier = Modifier.pressScale()) { Text("Adicionar (${sel.size})") }
+                    Button(onClick = { onConfirm(selection) }, enabled = ordering || selection.isNotEmpty(), modifier = Modifier.pressScale()) {
+                        Text(if (ordering) "Salvar ordem" else "Adicionar (${selection.size})")
+                    }
                 }
             }
         }
