@@ -22,12 +22,29 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
 
-      - name: Versão a partir da tag (v1.2.3 -> nome 1.2.3, código 10203)
+      
+      - name: Versão a partir da tag
         run: |
           V="${REF_NAME#v}"
-          IFS=. read -r MA MI PA <<< "${V%%-*}"
+
+          BASE="${V%%-*}"
+          SUFFIX="${V#"$BASE"}"
+
+          IFS=. read -r MA MI PA <<< "$BASE"
+
+          MA=${MA:-0}
+          MI=${MI:-0}
+          PA=${PA:-0}
+
+          CODE=$(( MA * 10000 + MI * 100 + PA ))
+
+          if [[ "$SUFFIX" =~ ^-beta([0-9]+)$ ]]; then
+            BETA="${BASH_REMATCH[1]}"
+            CODE=$(( CODE + BETA ))
+          fi
+
           echo "APP_VERSION_NAME=$V" >> "$GITHUB_ENV"
-          echo "APP_VERSION_CODE=$(( ${MA:-0} * 10000 + ${MI:-0} * 100 + ${PA:-0} ))" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=$CODE" >> "$GITHUB_ENV"
 
       - name: Compilar
         run: |
