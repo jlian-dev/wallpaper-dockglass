@@ -57,10 +57,35 @@ fun AppRoot() {
     // Historico real de abas: voltar remove a ultima, sem alternar em circulo.
     var tabHistory by rememberSaveable { mutableStateOf(listOf("home")) }
     val tab = tabHistory.last()
+    // Álbum aberto em cada galeria (null = raiz, a lista de álbuns).
+    // Fica guardado AQUI, e não dentro da GalleryScreen, porque a GalleryScreen sai da tela quando o editor abre
+    // e tudo o que ela guarda sozinha se perde. Como o AppRoot continua vivo, estes valores sobrevivem.
+    var fixedAlbumId by rememberSaveable { mutableStateOf<String?>(null) }
+    var rotationAlbumId by rememberSaveable { mutableStateOf<String?>(null) }
     fun openTab(destination: String) {
-        if (tab != destination) tabHistory = tabHistory + destination
+        if (tab != destination) {
+            tabHistory = tabHistory + destination
+            // Trocar de aba pelo menu começa sempre na raiz da galeria, como era antes.
+            fixedAlbumId = null
+            rotationAlbumId = null
+        }
     }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
+
+    /**
+     * Chamada quando o editor termina de fechar. Decide para onde o usuário volta:
+     *  • a foto estava em um álbum  -> abre a aba certa (Galeria ou Auto) já dentro desse álbum;
+     *  • a foto NÃO estava em álbum -> não mexe em nada: o app volta para a última tela em que estava.
+     */
+    fun returnFromEditor(wallId: String) {
+        val wall = app.store.wall(wallId) ?: return                  // foto apagada enquanto editava: nada a fazer
+        val albumOfWall = wall.albumId ?: return                     // sem álbum: fica na tela anterior
+        // Só vale se o álbum ainda existe (pode ter sido apagado) e é do mesmo tipo da foto.
+        if (app.store.albums.value.none { it.id == albumOfWall && it.kind == wall.kind }) return
+        val destination = if (wall.kind == Kind.FIXED) "gallery" else "auto"
+        if (tab != destination) tabHistory = tabHistory + destination  // entra no histórico: "voltar" desfaz certinho
+        if (wall.kind == Kind.FIXED) fixedAlbumId = albumOfWall else rotationAlbumId = albumOfWall
+    }
     val context = LocalContext.current
     var lastExitBack by remember { mutableLongStateOf(0L) }
 
@@ -71,7 +96,7 @@ fun AppRoot() {
                     val id = editing
                     if (id != null) {
                         val editor: EditorVM = viewModel()
-                        EditorTransition(onClosed = { editor.close(); editing = null }) { requestClose ->
+                        EditorTransition(onClosed = { editor.close(); editing = null; returnFromEditor(id) }) { requestClose ->
                             EditorScreen(editor, id, requestClose)
                         }
                     } else {
@@ -80,6 +105,8 @@ fun AppRoot() {
                         BackHandler {
                             if (tabHistory.size > 1) {
                                 tabHistory = tabHistory.dropLast(1)
+                                fixedAlbumId = null                    // mudou de aba pelo gesto: começa na raiz
+                                rotationAlbumId = null
                                 lastExitBack = 0L
                             } else {
                                 val now = SystemClock.elapsedRealtime()
@@ -147,8 +174,8 @@ fun AppRoot() {
                             ) {
                                 when (visibleTab) {
                                     "home" -> HomeScreen(app, { editing = it }, navSpace)
-                                    "gallery" -> GalleryScreen(Kind.FIXED, app, { editing = it }, goHome, navSpace)
-                                    "auto" -> GalleryScreen(Kind.ROTATION, app, { editing = it }, goHome, navSpace)
+                                    "gallery" -> GalleryScreen(Kind.FIXED, app, { editing = it }, goHome, navSpace, fixedAlbumId) { fixedAlbumId = it }
+                                    "auto" -> GalleryScreen(Kind.ROTATION, app, { editing = it }, goHome, navSpace, rotationAlbumId) { rotationAlbumId = it }
                                     else -> SettingsScreen(app, navSpace)
                                 }
                             }

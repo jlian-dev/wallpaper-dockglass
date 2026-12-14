@@ -1,6 +1,9 @@
 package com.dockliquida.app.ui
 
+import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,10 +37,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlin.math.min
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
@@ -122,7 +133,84 @@ fun GlassScope(
 @Composable
 fun isDarkSurface(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-/** Peça de vidro: cópia desfocada do fundo + película clara + borda de luz (clara no canto superior esquerdo). */
+/**
+ * Refração de verdade para o vidro da interface (Android 13+, API 33).
+ * --------------------------------------------------------------------------
+ * O desfoque sozinho parece "plástico fosco". O que dá a cara de Liquid Glass é a BORDA entortar a luz:
+ * perto da borda, cada pixel mostra o que há um pouco mais para DENTRO do vidro, como numa lente grossa.
+ * Isso é feito por um pequeno programa de GPU (AGSL) que roda sobre a cópia desfocada do fundo.
+ * É a mesma ideia do motor das docks (GlassEngine), só que em tempo real e só na interface.
+ */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+internal class GlassRefraction {
+    private val shader = RuntimeShader(AGSL)
+    private var lastKey = FloatArray(0)                                   // últimos valores usados (para não recriar o efeito à toa)
+    private var cached: androidx.compose.ui.graphics.RenderEffect? = null
+
+    /** Devolve o efeito "desfoca e depois refrata". Só recria quando algum número muda (tamanho, raio…). */
+    fun effect(w: Float, h: Float, radius: Float, bevel: Float, strength: Float, chroma: Float, blur: Float): androidx.compose.ui.graphics.RenderEffect {
+        val key = floatArrayOf(w, h, radius, bevel, strength, chroma, blur)
+        cached?.let { if (key.contentEquals(lastKey)) return it }
+        shader.setFloatUniform("size", w, h)               // tamanho da peça de vidro, em px
+        shader.setFloatUniform("radius", radius)           // raio do canto, em px
+        shader.setFloatUniform("bevel", bevel)             // largura da faixa de borda que entorta a luz, em px
+        shader.setFloatUniform("strength", strength)       // quanto a luz desvia na borda, em px
+        shader.setFloatUniform("chroma", chroma)           // aberração cromática (0 = nenhuma)
+        val blurEffect = android.graphics.RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
+        val refract = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+        // (externo, interno): o INTERNO roda primeiro. Primeiro desfoca, depois refrata a imagem já desfocada.
+        val chain = android.graphics.RenderEffect.createChainEffect(refract, blurEffect).asComposeRenderEffect()
+        cached = chain
+        lastKey = key
+        return chain
+    }
+
+    private companion object {
+        const val AGSL = """
+            uniform shader content;      // a cópia desfocada do fundo, do tamanho da peça
+            uniform float2 size;
+            uniform float radius;
+            uniform float bevel;
+            uniform float strength;
+            uniform float chroma;
+
+            // Distância assinada até a borda de um retângulo arredondado centrado na origem:
+            // negativa dentro, zero na borda, positiva fora.
+            float sdRoundRect(float2 p) {
+                float2 q = abs(p) - size * 0.5 + radius;
+                return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
+            }
+
+            half4 main(float2 coord) {
+                float2 p = coord - size * 0.5;
+                float depth = -sdRoundRect(p);                       // quanto falta para chegar à borda (positivo dentro)
+                float t = clamp(1.0 - depth / bevel, 0.0, 1.0);      // 1 colado na borda, 0 a partir do fim do bisel
+                float lens = t * t;                                  // curva suave: quase nada no meio, forte na borda
+
+                // Direção "para fora" = gradiente da distância (diferença entre vizinhos de 1 px).
+                float2 g = float2(
+                    sdRoundRect(p + float2(1.0, 0.0)) - sdRoundRect(p - float2(1.0, 0.0)),
+                    sdRoundRect(p + float2(0.0, 1.0)) - sdRoundRect(p - float2(0.0, 1.0))
+                );
+                float2 n = g / max(length(g), 0.0001);               // vetor de tamanho 1 (sem dividir por zero)
+
+                // Amostra o fundo mais para DENTRO. Vermelho desvia menos e azul mais: a "franja" colorida do vidro.
+                float2 lo = float2(0.5);
+                float2 hi = size - 0.5;
+                float amount = lens * strength;
+                half4 cr = content.eval(clamp(coord - n * amount * (1.0 - chroma), lo, hi));
+                half4 cg = content.eval(clamp(coord - n * amount, lo, hi));
+                half4 cb = content.eval(clamp(coord - n * amount * (1.0 + chroma), lo, hi));
+                return half4(cr.r, cg.g, cb.b, cg.a);
+            }
+        """
+    }
+}
+
+/** Matriz de cor que deixa o fundo desfocado mais vivo (igual ao `saturate(1.5)` do motor das docks, um pouco mais suave). */
+private val GlassSaturation = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.45f) })
+
+/** Peça de vidro: cópia desfocada do fundo (com refração na borda) + película clara + reflexos + borda de luz. */
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
@@ -152,6 +240,8 @@ fun GlassSurface(
     val glassLayer = rememberGraphicsLayer()
     var pos by remember { mutableStateOf(Offset.Zero) }
     val canBlur = Build.VERSION.SDK_INT >= 31 && backdrop != null
+    // Só existe no Android 13+; abaixo disso o vidro continua com o desfoque simples de antes.
+    val refraction = remember { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GlassRefraction() else null }
     // Película: leve quando há desfoque real; mais opaca quando o Android não pode refratar o fundo.
     val tint = if (canBlur) {
         if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.38f)
@@ -176,6 +266,14 @@ fun GlassSurface(
             1f to cs.primary.copy(alpha = if (dark && canBlur) 0.07f else 0.035f),
         )
     )
+    // Luz que escorre pela parte de DENTRO da borda (mais clara em cima, quase nada embaixo): dá espessura ao vidro.
+    val innerRim = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0f to Color.White.copy(alpha = if (dark) 0.30f else 0.70f),
+            0.35f to Color.White.copy(alpha = 0.04f),
+            1f to Color.White.copy(alpha = if (dark) 0.10f else 0.30f),
+        )
+    )
     Box(
         modifier
             .then(if (onClick != null) Modifier.pressScale(0.95f) else Modifier)
@@ -184,8 +282,19 @@ fun GlassSurface(
             .onGloballyPositioned { pos = it.positionInRoot() }
             .drawWithContent {
                 val bd = backdrop
+                // Raio real dos cantos desta peça (pílula = metade do lado menor), para a refração seguir a forma.
+                val minSide = min(size.width, size.height)
+                val radiusPx = ((shape as? CornerBasedShape)?.topStart?.toPx(size, this) ?: (minSide / 2f)).coerceIn(0f, minSide / 2f)
                 if (canBlur && bd != null) {
-                    glassLayer.renderEffect = BlurEffect(18.dp.toPx(), 18.dp.toPx(), TileMode.Clamp)
+                    val blurPx = 18.dp.toPx()
+                    glassLayer.renderEffect = if (refraction != null) {
+                        // Android 13+: desfoque + refração na borda (largura do bisel limitada para peças grandes não ficarem "derretidas").
+                        val bevel = min(minSide * 0.45f, 20.dp.toPx()).coerceAtLeast(1f)
+                        refraction.effect(size.width, size.height, radiusPx, bevel, bevel * 0.85f, 0.10f, blurPx)
+                    } else {
+                        BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                    }
+                    glassLayer.colorFilter = GlassSaturation                     // fundo mais vivo atrás do vidro
                     glassLayer.record {
                         // desloca a cópia do fundo para que o trecho certo fique atrás desta peça
                         translate(left = bd.origin.x - pos.x, top = bd.origin.y - pos.y) { drawLayer(bd.layer) }
@@ -194,6 +303,15 @@ fun GlassSurface(
                 }
                 drawRect(tint)
                 drawRect(glassHighlight)
+                // Fio de luz interno, 1,5 dp para dentro da borda: simula a espessura do vidro.
+                val inset = 1.5.dp.toPx()
+                drawRoundRect(
+                    brush = innerRim,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - 2 * inset, size.height - 2 * inset),
+                    cornerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f)),
+                    style = Stroke(width = 1.dp.toPx())
+                )
                 drawContent()
             }
             .border(1.dp, rim, shape)

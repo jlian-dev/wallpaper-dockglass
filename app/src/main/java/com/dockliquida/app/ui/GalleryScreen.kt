@@ -105,7 +105,15 @@ import androidx.compose.runtime.LaunchedEffect
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-fun GalleryScreen(kind: Kind, vm: AppVM, onOpen: (String) -> Unit, onBack: () -> Unit, bottomPad: Dp) {
+fun GalleryScreen(
+    kind: Kind,
+    vm: AppVM,
+    onOpen: (String) -> Unit,
+    onBack: () -> Unit,
+    bottomPad: Dp,
+    initialAlbumId: String? = null,                 // álbum que deve abrir já aberto (ex.: voltando do editor)
+    onAlbumChange: (String?) -> Unit = {}           // avisa o AppRoot sempre que o álbum aberto muda
+) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val allWalls by vm.store.walls.collectAsState()
@@ -117,7 +125,9 @@ fun GalleryScreen(kind: Kind, vm: AppVM, onOpen: (String) -> Unit, onBack: () ->
         allWalls.filter { it.kind == kind }.sortedByDescending { it.addedAt }
     }
     val wallsByAlbum = remember(kindWalls) { kindWalls.groupBy { it.albumId } }
-    var albumId by remember { mutableStateOf<String?>(null) }            // null = tela raiz (lista de álbuns)
+    var albumId by remember { mutableStateOf(initialAlbumId) }           // null = tela raiz (lista de álbuns)
+    // Quem guarda o álbum "de verdade" é o AppRoot; aqui só avisamos a cada mudança (inclusive na primeira composição).
+    LaunchedEffect(albumId) { onAlbumChange(albumId) }
     var selected by remember { mutableStateOf(setOf<String>()) }          // seleção por toque longo
     var toDelete by remember { mutableStateOf(setOf<String>()) }          // imagens aguardando confirmação de exclusão
     var dialog by remember { mutableStateOf("") }                         // novo | renomear | mover | apagarAlbum | ""
