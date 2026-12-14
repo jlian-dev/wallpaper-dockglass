@@ -539,6 +539,7 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
 
     /** Gera o PNG em tamanho cheio (ou 2×) e salva em Imagens/Dock Líquida. */
     fun exportPng(hires: Boolean) {
+        if (busy != null) return                                       // já tem algo rodando: ignora o segundo toque
         saveJob?.cancel()
         val w = saveNow() ?: return
         val factor = if (hires) hiresFactor() else 1.0

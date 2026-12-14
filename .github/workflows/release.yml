@@ -32,7 +32,13 @@ jobs:
       - name: Compilar
         run: |
           if [ -n "$KEYSTORE_B64" ]; then T=assembleRelease; else T=assembleDebug; fi
-          gradle $T -PversionName="$APP_VERSION_NAME" -PversionCode="$APP_VERSION_CODE" --stacktrace
+          # Falhas de download de dependência (rede do runner) são passageiras: tenta até 3 vezes antes de desistir.
+          for TENTATIVA in 1 2 3; do
+            gradle $T -PversionName="$APP_VERSION_NAME" -PversionCode="$APP_VERSION_CODE" --stacktrace && exit 0
+            echo "::warning::Build falhou (tentativa $TENTATIVA de 3)."
+            sleep 20
+          done
+          exit 1
 
       - name: Assinar o APK
         run: |

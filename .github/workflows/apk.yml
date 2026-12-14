@@ -13,7 +13,14 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }        # sem gradlew: o próprio workflow instala o Gradle
-      - run: gradle assembleDebug --stacktrace
+      - name: Compilar (repete até 3 vezes se falhar o download de dependências)
+        run: |
+          for TENTATIVA in 1 2 3; do
+            gradle assembleDebug --stacktrace && exit 0
+            echo "::warning::Build falhou (tentativa $TENTATIVA de 3)."
+            sleep 20
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: dock-liquida-apk

@@ -417,7 +417,11 @@ class Store private constructor(private val app: Context) {
     }
 
     /** Recria as miniaturas (o backup não as inclui, para ficar compacto). */
-    fun rebuildThumbs() { for (w in _walls.value) makeThumb(w.id) }
+    fun rebuildThumbs() {
+        // runCatching: se UMA miniatura falhar (foto estranha, pouca memória), as outras continuam e o app não fecha
+        // no fim de uma restauração que já substituiu os dados.
+        for (w in _walls.value) runCatching { makeThumb(w.id) }
+    }
 
     fun update(w: Wall) {
         _walls.update { list -> list.map { if (it.id == w.id) w else it } }

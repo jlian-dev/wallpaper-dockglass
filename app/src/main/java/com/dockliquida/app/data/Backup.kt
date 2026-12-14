@@ -113,7 +113,11 @@ object Backup {
                 wall.getInt("outW") > 0 && wall.getInt("outH") > 0) { "Backup inválido: dimensões de wallpaper inválidas." }
             assets.add(id)
             if (!wall.isNull("lock")) {
-                lockFromJson(wall.getJSONObject("lock")).imageId?.let { assets.add(it) }
+                lockFromJson(wall.getJSONObject("lock")).imageId?.let {
+                    // Mesmo filtro dos ids de wallpaper: um nome como "../x" poderia escrever fora da pasta do app.
+                    require(ID_RE.matches(it)) { "Backup inválido: nome de imagem de bloqueio inválido." }
+                    assets.add(it)
+                }
             }
         }
         val albums = library.getJSONArray("albums")

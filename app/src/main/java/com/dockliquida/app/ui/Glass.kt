@@ -287,7 +287,7 @@ fun GlassSurface(
                 val radiusPx = ((shape as? CornerBasedShape)?.topStart?.toPx(size, this) ?: (minSide / 2f)).coerceIn(0f, minSide / 2f)
                 if (canBlur && bd != null) {
                     val blurPx = 18.dp.toPx()
-                    glassLayer.renderEffect = if (refraction != null) {
+                    glassLayer.renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && refraction != null) {
                         // Android 13+: desfoque + refração na borda (largura do bisel limitada para peças grandes não ficarem "derretidas").
                         val bevel = min(minSide * 0.45f, 20.dp.toPx()).coerceAtLeast(1f)
                         refraction.effect(size.width, size.height, radiusPx, bevel, bevel * 0.85f, 0.10f, blurPx)
