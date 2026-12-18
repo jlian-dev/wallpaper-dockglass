@@ -119,8 +119,10 @@ import androidx.compose.animation.shrinkVertically
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EditorScreen(vm: EditorVM, wallId: String, onClose: () -> Unit) {
+fun EditorScreen(vm: EditorVM, wallId: String, onClose: () -> Unit, onSwitchWall: (String) -> Unit = {}) {
     val ctx = LocalContext.current
+    var showSwitch by remember { mutableStateOf(false) }     // diálogo "Trocar de wallpaper"
+    val libraryWalls by vm.store.walls.collectAsState()
     var big by remember { mutableStateOf(false) }          // prévia ampliada (esconde o painel)
     var tab by remember { mutableStateOf("base") }         // base | dock
     var menu by remember { mutableStateOf(false) }
@@ -145,6 +147,17 @@ fun EditorScreen(vm: EditorVM, wallId: String, onClose: () -> Unit) {
     LaunchedEffect(overlayResult) { overlayResult?.let { vm.applyOverlay(it) } }
     LaunchedEffect(vm.message) { vm.message?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); vm.message = null } }
 
+    // Escolher OUTRO wallpaper que já está no app, sem sair do editor. Só aparecem as fotos da mesma galeria da atual.
+    if (showSwitch) {
+        val current = vm.wall
+        WallSwitchDialog(
+            walls = libraryWalls.filter { current != null && it.kind == current.kind },
+            currentId = current?.id, store = vm.store, sharedDock = vm.prefs.currentSharedDock(),
+            onPick = { id -> showSwitch = false; onSwitchWall(id) },   // o AppRoot muda o id aberto; vm.open() salva a foto anterior
+            onDismiss = { showSwitch = false }
+        )
+    }
+
     Box(Modifier.fillMaxSize()) {
         GlassScope(
             Modifier.fillMaxSize(),
@@ -152,7 +165,10 @@ fun EditorScreen(vm: EditorVM, wallId: String, onClose: () -> Unit) {
                 // ---- topo: voltar e ampliar em vidro (desfocam a prévia quando ela passa por baixo) ----
                 Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Voltar", { onClose() })
-                    GlassIconButton(if (big) DockIcons.FullscreenExit else DockIcons.Fullscreen, if (big) "Mostrar painel" else "Ampliar prévia", { big = !big })
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GlassIconButton(DockIcons.Gallery, "Trocar de wallpaper", { showSwitch = true })
+                        GlassIconButton(if (big) DockIcons.FullscreenExit else DockIcons.Fullscreen, if (big) "Mostrar painel" else "Ampliar prévia", { big = !big })
+                    }
                 }
             }
         ) {

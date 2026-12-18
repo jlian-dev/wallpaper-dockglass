@@ -55,10 +55,22 @@ data class Wall(
     val dock: GlassParams,         // a dock (posição, vidro, enquadramento) DESTE wallpaper
     val rev: Int = 0,              // sobe a cada "Trocar foto" (força a interface a recarregar a miniatura)
     val lock: LockWallpaper? = null,
-    val dockEnabled: Boolean = true
+    val dockEnabled: Boolean = true,
+    val favorite: Boolean = false  // ♥ marcada como favorita na galeria
 )
 
-data class Album(val id: String, val name: String, val kind: Kind, val slide: Boolean = false)
+/**
+ * `dayNight` = álbum especial "Dia e noite": comporta só 2 fotos (`dayId` e `nightId`) e, quando `dnActive`, a troca
+ * automática alterna ENTRE ELAS pelo horário ou pelo tema do celular, em vez de seguir o intervalo normal.
+ */
+data class Album(
+    val id: String, val name: String, val kind: Kind, val slide: Boolean = false,
+    val dayNight: Boolean = false, val dnActive: Boolean = false,
+    val dayId: String? = null, val nightId: String? = null
+)
+
+/** Lê um texto opcional do JSON: ausente ou null viram null (e não a palavra "null"). */
+private fun JSONObject.optStringOrNull(key: String): String? = if (!has(key) || isNull(key)) null else optString(key)
 
 /**
  * Tira referências a álbuns que não existem (ou que são da OUTRA galeria): a imagem volta a ficar "sem álbum".
@@ -202,7 +214,8 @@ class Store private constructor(private val app: Context) {
                     dock = o.optJSONObject("dock")?.let { glassFromJson(it) } ?: GlassParams(),
                     dockEnabled = o.optBoolean("dockEnabled", true),
                     lock = o.optJSONObject("lock")?.let { runCatching { lockFromJson(it) }.getOrNull() },   // lock inválido: perde só o bloqueio, não o wallpaper
-                    rev = o.optInt("rev", 0)
+                    rev = o.optInt("rev", 0),
+                    favorite = o.optBoolean("favorite", false)
                 )
             }.getOrElse { discarded++; null }
         }
@@ -210,11 +223,16 @@ class Store private constructor(private val app: Context) {
         val albums = (0 until al.length()).mapNotNull { i ->
             runCatching {
                 val o = al.getJSONObject(i)
-                Album(o.getString("id"), o.optString("name"), Kind.valueOf(o.optString("kind", "FIXED")), o.optBoolean("slide"))
+                Album(
+                    o.getString("id"), o.optString("name"), Kind.valueOf(o.optString("kind", "FIXED")), o.optBoolean("slide"),
+                    dayNight = o.optBoolean("dayNight"), dnActive = o.optBoolean("dnActive"),
+                    dayId = o.optStringOrNull("dayId"), nightId = o.optStringOrNull("nightId")
+                )
             }.getOrElse { discarded++; null }
         }
         // sanitizeAlbumRefs: imagens apontando para álbum inexistente voltam para "sem álbum" (não ficam invisíveis)
-        _walls.value = sanitizeAlbumRefs(walls, albums); _albums.value = albums   // só troca depois de ler tudo
+        val cleanWalls = sanitizeAlbumRefs(walls, albums)
+        _walls.value = cleanWalls; _albums.value = normalizeDayNight(cleanWalls, albums)   // só troca depois de ler tudo
         return discarded
     }
 
@@ -225,11 +243,13 @@ class Store private constructor(private val app: Context) {
             JSONObject().put("id", w.id).put("kind", w.kind.name).put("name", w.name).put("addedAt", w.addedAt)
                 .put("albumId", w.albumId ?: JSONObject.NULL).put("origW", w.origW).put("origH", w.origH)
                 .put("outMode", w.outMode.name).put("outW", w.outW).put("outH", w.outH).put("dock", w.dock.toJson()).put("rev", w.rev)
-                .put("dockEnabled", w.dockEnabled)
+                .put("dockEnabled", w.dockEnabled).put("favorite", w.favorite)
                 .put("lock", w.lock?.toJson() ?: JSONObject.NULL)
         }))
         root.put("albums", JSONArray(_albums.value.map {
             JSONObject().put("id", it.id).put("name", it.name).put("kind", it.kind.name).put("slide", it.slide)
+                .put("dayNight", it.dayNight).put("dnActive", it.dnActive)
+                .put("dayId", it.dayId ?: JSONObject.NULL).put("nightId", it.nightId ?: JSONObject.NULL)
         }))
         return root
     }
@@ -238,6 +258,9 @@ class Store private constructor(private val app: Context) {
     fun exportIndexJson(): String = buildIndex().toString()
 
     @Synchronized private fun persist() {
+        // Antes de gravar, confere se os espaços "dia"/"noite" ainda apontam para fotos que estão no álbum
+        // (uma foto pode ter sido apagada ou movida). update{} é atômico e só emite se algo mudou de fato.
+        _albums.update { normalizeDayNight(_walls.value, it) }
         val tmp = File(app.filesDir, "library.json.tmp")             // grava num temporário e troca: nunca fica pela metade
         tmp.writeText(buildIndex().toString())
         // renameTo devolve false em vez de lançar erro: antes uma falha aqui perdia a gravação em silêncio.
@@ -294,7 +317,7 @@ class Store private constructor(private val app: Context) {
             }
             if (added.isNotEmpty()) {
                 // Se o álbum de destino foi apagado enquanto a importação rodava, a imagem entra "sem álbum" (não invisível).
-                _walls.update { it + added.map { w -> w.copy(albumId = validAlbumId(w.albumId, w.kind)) } }   // update{} é atômico
+                _walls.update { it + placeInAlbum(added) }   // update{} é atômico
                 persist()
             }
             added
@@ -358,7 +381,7 @@ class Store private constructor(private val app: Context) {
                 added.add(src.copy(id = newId, kind = kind, albumId = albumId, addedAt = System.currentTimeMillis(), lock = copiedLock))
             } catch (e: Exception) { file(newId).delete(); thumb(newId).delete(); file("lock_" + newId).delete() }
         }
-        _walls.update { it + added.map { w -> w.copy(albumId = validAlbumId(w.albumId, w.kind)) } }
+        _walls.update { it + placeInAlbum(added) }
         persist()
         added.size
     }
@@ -436,9 +459,47 @@ class Store private constructor(private val app: Context) {
         assets.forEach { discardLockImage(it) }
     }
 
-    fun assignAlbum(ids: Collection<String>, albumId: String?) {
+    /**
+     * Move as imagens para o álbum (ou tira de álbum, se `albumId` for null). Devolve QUANTAS foram movidas:
+     * o álbum Dia e noite só comporta 2 fotos, então pode ser menos que o pedido.
+     */
+    fun assignAlbum(ids: Collection<String>, albumId: String?): Int {
+        val room = roomIn(albumId, except = ids)
+        val moving = if (room == null) ids.toList() else ids.toList().take(room)
         // Só aceita um álbum que exista e seja da mesma galeria da imagem; senão ela fica "sem álbum".
-        _walls.update { list -> list.map { if (it.id in ids) it.copy(albumId = validAlbumId(albumId, it.kind)) else it } }
+        _walls.update { list -> list.map { if (it.id in moving) it.copy(albumId = validAlbumId(albumId, it.kind)) else it } }
+        persist()
+        return moving.size
+    }
+
+    /**
+     * Quantas fotos ainda cabem neste álbum. null = sem limite (álbum comum ou "sem álbum").
+     * `except` = fotos que estão sendo movidas agora: não contam como "já ocupando" o lugar.
+     */
+    fun roomIn(albumId: String?, except: Collection<String> = emptyList()): Int? {
+        val album = _albums.value.firstOrNull { it.id == albumId } ?: return null
+        if (!album.dayNight) return null
+        return (DAY_NIGHT_SLOTS - _walls.value.count { it.albumId == album.id && it.id !in except }).coerceAtLeast(0)
+    }
+
+    /** Fotos recém-chegadas num mesmo álbum: as que não cabem (álbum Dia e noite cheio) entram "sem álbum", não somem. */
+    private fun placeInAlbum(added: List<Wall>): List<Wall> {
+        val room = added.firstOrNull()?.albumId?.let { roomIn(it) }
+        return added.mapIndexed { index, w ->
+            val fits = room == null || index < room
+            w.copy(albumId = if (fits) validAlbumId(w.albumId, w.kind) else null)
+        }
+    }
+
+    // ---- favoritas e ordem da galeria ----
+    fun setFavorite(ids: Collection<String>, on: Boolean) {
+        _walls.update { list -> list.map { if (it.id in ids) it.copy(favorite = on) else it } }
+        persist()
+    }
+
+    /** Grava a ordem montada na galeria ("Minha ordem"). Veja reorderWalls. */
+    fun reorder(orderedIds: List<String>) {
+        _walls.update { reorderWalls(it, orderedIds) }
         persist()
     }
 
@@ -451,6 +512,32 @@ class Store private constructor(private val app: Context) {
         val a = Album(UUID.randomUUID().toString().take(10), name.trim().ifEmpty { "Novo álbum" }, kind)
         _albums.update { it + a }; persist(); return a
     }
+    /** Cria o álbum especial Dia e noite (só existe na galeria automática). */
+    fun createDayNightAlbum(name: String): Album {
+        val a = Album(UUID.randomUUID().toString().take(10), name.trim().ifEmpty { "Dia e noite" }, Kind.ROTATION, dayNight = true)
+        _albums.update { it + a }; persist(); return a
+    }
+    /** Liga/desliga o Dia e noite. Só um álbum pode estar ligado de cada vez: ligar um desliga os outros. */
+    fun setDayNightActive(id: String, on: Boolean) {
+        _albums.update { list ->
+            list.map { a ->
+                when {
+                    a.id == id && a.dayNight -> a.copy(dnActive = on)
+                    on && a.dayNight -> a.copy(dnActive = false)
+                    else -> a
+                }
+            }
+        }
+        persist()
+    }
+    /** Troca qual foto é a do dia e qual é a da noite. */
+    fun swapDayNight(id: String) {
+        _albums.update { list -> list.map { if (it.id == id && it.dayNight) it.copy(dayId = it.nightId, nightId = it.dayId) else it } }
+        persist()
+    }
+    /** O álbum Dia e noite que está valendo agora (ou null). */
+    fun activeDayNight(): Album? = _albums.value.firstOrNull { it.kind == Kind.ROTATION && it.dayNight && it.dnActive }
+
     fun renameAlbum(id: String, name: String) {
         _albums.update { list -> list.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { it.name }) else it } }; persist()
     }

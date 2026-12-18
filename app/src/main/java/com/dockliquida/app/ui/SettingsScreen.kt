@@ -87,6 +87,7 @@ fun SettingsScreen(vm: AppVM, bottomPad: Dp) {
     // ao ligar/desligar um álbum do slideshow.
     val allAlbums by vm.store.albums.collectAsState()
     val queue = remember(walls, allAlbums) { vm.store.rotationQueue().size }
+    val dayNightAlbum = allAlbums.firstOrNull { it.dayNight && it.dnActive }      // álbum Dia e noite ligado (se houver)
 
     // ---- economia de bateria do Android ----
     var batteryFree by remember { mutableStateOf(BatteryOptimization.isIgnoring(ctx)) }
@@ -252,7 +253,7 @@ fun SettingsScreen(vm: AppVM, bottomPad: Dp) {
             Segmented(listOf("0.6" to "Rápida", "1.0" to "Normal", "1.6" to "Nítida"), quality.toString(), { p.setQuality(it.toFloat()) }, Modifier.fillMaxWidth())
         }
         SectionCard("Troca automática", Modifier.cascadeIn(3)) {
-            SwitchRow("Trocar sozinho", if (queue == 0) "Nenhuma imagem na fila: adicione imagens à galeria automática (ou aos álbuns marcados no slideshow)" else "Funciona com o app fechado · $queue imagem(ns) na fila", rotOn) {
+            SwitchRow("Trocar sozinho", if (dayNightAlbum != null) "Álbum Dia e noite \"${dayNightAlbum.name}\" ligado · troca pelo horário ou pelo tema do celular" else if (queue == 0) "Nenhuma imagem na fila: adicione imagens à galeria automática (ou aos álbuns marcados no slideshow)" else "Funciona com o app fechado · $queue imagem(ns) na fila", rotOn) {
                 p.setRotOn(it); if (it) RotationWorker.schedule(ctx, hours) else RotationWorker.cancel(ctx)
             }
             SwitchRow("Ordem personalizada", "Escolha a sequência em Galeria automática › Escolher ordem.", order.enabled) {
@@ -267,7 +268,7 @@ fun SettingsScreen(vm: AppVM, bottomPad: Dp) {
                     Toast.makeText(ctx, "Abra Ajustes do Android → Bateria e libere o Dock Líquida em segundo plano.", Toast.LENGTH_LONG).show()
                 }
             }
-            Text("Intervalo", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (dayNightAlbum != null) "Intervalo (ignorado enquanto o Dia e noite estiver ligado)" else "Intervalo", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Segmented(listOf(6, 12, 24, 48).map { "$it" to "$it h" }, hours.toString(), { p.setRotHours(it.toInt()); if (rotOn) RotationWorker.schedule(ctx, it.toInt()) }, Modifier.fillMaxWidth())
             Text("Aplicar em", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Segmented(listOf("home" to "Início", "lock" to "Bloqueio", "both" to "Ambas"), target, { p.setRotTarget(it) }, Modifier.fillMaxWidth())

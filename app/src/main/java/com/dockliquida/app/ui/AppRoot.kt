@@ -97,7 +97,9 @@ fun AppRoot() {
                     if (id != null) {
                         val editor: EditorVM = viewModel()
                         EditorTransition(onClosed = { editor.close(); editing = null; returnFromEditor(id) }) { requestClose ->
-                            EditorScreen(editor, id, requestClose)
+                            // onSwitchWall: trocar de wallpaper dentro do editor. Mudar `editing` faz o editor abrir o outro,
+                            // e ao sair voltamos para o álbum DESTE último wallpaper (returnFromEditor usa o id atual).
+                            EditorScreen(editor, id, requestClose, onSwitchWall = { editing = it })
                         }
                     } else {
                         // Gestos do album e da selecao sao tratados dentro de GalleryScreen.

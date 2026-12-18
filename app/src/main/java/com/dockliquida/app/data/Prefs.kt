@@ -47,6 +47,10 @@ class Prefs private constructor(ctx: Context) {
     private val _rotHours = flow(sp.getInt("trocaHoras", 24))
     private val _rotTarget = flow(sp.getString("trocaAlvo", "home")!!)         // home | lock | both
     private val _lastWall = flow(sp.getString("lastWall", null))               // wallpaper aberto por último (prévia da Home)
+    private val _gallerySort = flow(sp.getString("galeriaOrdem", GallerySort.RECENT.key)!!)   // recent | oldest | name | manual
+    private val _dnMode = flow(sp.getString("diaNoiteModo", DN_MODE_TIME)!!)                  // time | theme
+    private val _dnDayStart = flow(sp.getInt("diaNoiteDia", DN_DEFAULT_DAY_START))            // minutos desde 00:00
+    private val _dnNightStart = flow(sp.getInt("diaNoiteNoite", DN_DEFAULT_NIGHT_START))
 
     val theme: StateFlow<String> = _theme.asStateFlow()
     val quality: StateFlow<Float> = _quality.asStateFlow()
@@ -60,6 +64,10 @@ class Prefs private constructor(ctx: Context) {
     val rotHours: StateFlow<Int> = _rotHours.asStateFlow()
     val rotTarget: StateFlow<String> = _rotTarget.asStateFlow()
     val lastWall: StateFlow<String?> = _lastWall.asStateFlow()
+    val gallerySort: StateFlow<String> = _gallerySort.asStateFlow()
+    val dnMode: StateFlow<String> = _dnMode.asStateFlow()
+    val dnDayStart: StateFlow<Int> = _dnDayStart.asStateFlow()
+    val dnNightStart: StateFlow<Int> = _dnNightStart.asStateFlow()
 
     fun setTheme(v: String) { _theme.value = v; sp.edit().putString("tema", v).apply() }
     fun setQuality(v: Float) { _quality.value = v; sp.edit().putFloat("qualidade", v).apply() }
@@ -71,6 +79,10 @@ class Prefs private constructor(ctx: Context) {
     fun setRotHours(v: Int) { _rotHours.value = v; sp.edit().putInt("trocaHoras", v).apply() }
     fun setRotTarget(v: String) { _rotTarget.value = v; sp.edit().putString("trocaAlvo", v).apply() }
     fun setLastWall(id: String?) { _lastWall.value = id; sp.edit().putString("lastWall", id).apply() }
+    fun setGallerySort(v: String) { _gallerySort.value = v; sp.edit().putString("galeriaOrdem", v).apply() }
+    fun setDnMode(v: String) { _dnMode.value = v; sp.edit().putString("diaNoiteModo", v).apply() }
+    fun setDnDayStart(minutes: Int) { _dnDayStart.value = minutes; sp.edit().putInt("diaNoiteDia", minutes).apply() }
+    fun setDnNightStart(minutes: Int) { _dnNightStart.value = minutes; sp.edit().putInt("diaNoiteNoite", minutes).apply() }
 
     private fun readRotationOrder(): RotationOrder {
         return try {
@@ -168,6 +180,9 @@ class Prefs private constructor(ctx: Context) {
         _dynamicColors.value = sp.getBoolean("dynamicColors", true); _amoled.value = sp.getBoolean("amoled", false)
         _rotOn.value = sp.getBoolean("trocaAtiva", false); _rotHours.value = sp.getInt("trocaHoras", 24)
         _rotTarget.value = sp.getString("trocaAlvo", "home")!!; _lastWall.value = sp.getString("lastWall", null)
+        _gallerySort.value = sp.getString("galeriaOrdem", GallerySort.RECENT.key)!!
+        _dnMode.value = sp.getString("diaNoiteModo", DN_MODE_TIME)!!
+        _dnDayStart.value = sp.getInt("diaNoiteDia", DN_DEFAULT_DAY_START); _dnNightStart.value = sp.getInt("diaNoiteNoite", DN_DEFAULT_NIGHT_START)
     }
 
     @Synchronized
@@ -178,6 +193,8 @@ class Prefs private constructor(ctx: Context) {
         _theme.value = "auto"; _quality.value = 1f; _individual.value = true; _glassFull.value = false
         _dynamicColors.value = true; _amoled.value = false
         _rotOn.value = false; _rotHours.value = 24; _rotTarget.value = "home"; _lastWall.value = null
+        _gallerySort.value = GallerySort.RECENT.key; _dnMode.value = DN_MODE_TIME
+        _dnDayStart.value = DN_DEFAULT_DAY_START; _dnNightStart.value = DN_DEFAULT_NIGHT_START
     }
 
     companion object {

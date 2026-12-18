@@ -2,6 +2,8 @@ package com.dockliquida.app.system
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -10,9 +12,13 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import com.dockliquida.app.data.Album
+import com.dockliquida.app.data.DN_MODE_THEME
 import com.dockliquida.app.data.Prefs
 import com.dockliquida.app.data.Store
 import com.dockliquida.app.data.Wall
+import com.dockliquida.app.data.isNightByClock
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 /*
@@ -82,6 +88,9 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
         private const val KEY_ORDER_REVISION = "orderRevision"
         private const val KEY_ORDER_LAST = "orderLastId"
         private const val KEY_ORDER_NEXT = "orderNextId"
+        private const val KEY_DN_LAST_ID = "dnLastId"     // Dia e noite: foto aplicada por último (evita renderizar de novo à toa)
+        private const val KEY_DN_LAST_REV = "dnLastRev"   // ...e a "revisão" dela (muda quando a foto é trocada no editor)
+        private const val DAY_NIGHT_CHECK_MINUTES = 15L   // menor intervalo que o WorkManager aceita
         private const val MAX_RETRIES = 3          // tentativas extras por ciclo quando o sistema recusa o wallpaper
         private const val MAX_CANDIDATES = 5       // quantas imagens ruins seguidas pulamos antes de desistir deste ciclo
 
@@ -93,11 +102,15 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
 
         /** Cria/atualiza o agendamento no WorkManager. `policy` decide o que fazer se já existir um. */
         private fun enqueue(ctx: Context, hours: Int, policy: ExistingPeriodicWorkPolicy) {
-            val period = hours.coerceAtLeast(1).toLong()
-            val req = PeriodicWorkRequestBuilder<RotationWorker>(period, TimeUnit.HOURS)
+            // Com um álbum Dia e noite ligado, o "intervalo" vira só a frequência de CONFERIR se já passou da hora de
+            // trocar (a cada 15 min). A foto só é renderizada de verdade quando muda de dia para noite (ou o contrário).
+            val dayNight = Store.get(ctx).activeDayNight() != null
+            val period = if (dayNight) DAY_NIGHT_CHECK_MINUTES else hours.coerceAtLeast(1).toLong()
+            val unit = if (dayNight) TimeUnit.MINUTES else TimeUnit.HOURS
+            val req = PeriodicWorkRequestBuilder<RotationWorker>(period, unit)
                 // A primeira troca automática acontece depois de UM intervalo. Sem isso, ligar o interruptor (ou
                 // abrir o app após restaurar dados) trocava o wallpaper na hora; para isso existe "Trocar agora".
-                .setInitialDelay(period, TimeUnit.HOURS)
+                .setInitialDelay(period, unit)
                 // Renderizar em alta resolução gasta bastante: com bateria baixa o Android adia para depois. Se o usuário
                 // liberou o app da economia de bateria (Ajustes → Troca automática), essa espera também é dispensada.
                 .setConstraints(
@@ -145,16 +158,27 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
         }
 
         /** Troca manual ("Trocar agora"): funciona mesmo com o agendamento desativado. */
-        fun applyNext(ctx: Context): Boolean = applyNextInternal(ctx) == RotationOutcome.APPLIED
+        fun applyNext(ctx: Context): Boolean = applyNextInternal(ctx, force = true) == RotationOutcome.APPLIED
 
         /** Igual a [applyNext], mas diz o motivo quando não troca (para a tela mostrar a mensagem certa). */
-        fun applyNextResult(ctx: Context): RotationOutcome = applyNextInternal(ctx)
+        fun applyNextResult(ctx: Context): RotationOutcome = applyNextInternal(ctx, force = true)
 
-        private fun applyNextInternal(ctx: Context, shouldContinue: () -> Boolean = { true }): RotationOutcome =
+        /**
+         * Dia e noite: confere agora se a foto certa para ESTE momento já está aplicada e, se não, aplica.
+         * Devolve null quando não há álbum Dia e noite ligado (então não mexe em nada: a fila normal não avança).
+         */
+        fun syncDayNight(ctx: Context): RotationOutcome? {
+            if (Store.get(ctx.applicationContext).activeDayNight() == null) return null
+            if (!Prefs.get(ctx.applicationContext).rotOn.value) return null        // troca automática desligada nos Ajustes
+            return applyNextInternal(ctx, force = false)
+        }
+
+        /** `force`: troca manual ("Trocar agora") sempre renderiza; o agendamento do Dia e noite só renderiza se a foto mudou. */
+        private fun applyNextInternal(ctx: Context, force: Boolean = false, shouldContinue: () -> Boolean = { true }): RotationOutcome =
             // synchronized = fila de espera: se já há uma troca renderizando, esta espera a outra terminar.
             synchronized(applyLock) {
                 try {
-                    applyLocked(ctx.applicationContext, shouldContinue)
+                    applyLocked(ctx.applicationContext, force, shouldContinue)
                 } catch (e: OutOfMemoryError) {
                     Log.e(TAG, "Sem memória ao trocar o wallpaper", e)   // Error não é Exception: sem este catch ele escapava
                     RotationOutcome.FAILED
@@ -165,9 +189,11 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
             }
 
         /** Corpo da troca. Só chamar com o applyLock já adquirido. */
-        private fun applyLocked(app: Context, shouldContinue: () -> Boolean): RotationOutcome {
+        private fun applyLocked(app: Context, force: Boolean, shouldContinue: () -> Boolean): RotationOutcome {
             val store = Store.get(app)
             val prefs = Prefs.get(app)
+            // Álbum Dia e noite ligado: ele manda. A troca alterna só entre as duas fotos dele, sem usar a fila normal.
+            store.activeDayNight()?.let { return applyDayNight(app, store, prefs, it, force, shouldContinue) }
             val eligible = store.rotationQueue()
             val order = prefs.rotationOrder.value
             val manual = order.customQueue(eligible)
@@ -214,6 +240,38 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
             }
             Log.e(TAG, "Nenhuma das próximas imagens pôde ser renderizada")
             return RotationOutcome.FAILED
+        }
+
+        /** É noite agora? Pelo tema do celular ou pelo relógio, conforme o modo escolhido. */
+        private fun isNightNow(prefs: Prefs): Boolean =
+            if (prefs.dnMode.value == DN_MODE_THEME) {
+                // Resources.getSystem(): o modo escuro do ANDROID, mesmo que o app esteja com outro tema escolhido.
+                (Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            } else {
+                val now = Calendar.getInstance()
+                isNightByClock(now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE), prefs.dnDayStart.value, prefs.dnNightStart.value)
+            }
+
+        /** Aplica a foto do dia ou da noite, conforme o momento. Só chamar com o applyLock já adquirido. */
+        private fun applyDayNight(app: Context, store: Store, prefs: Prefs, album: Album, force: Boolean, shouldContinue: () -> Boolean): RotationOutcome {
+            val night = isNightNow(prefs)
+            // Se só uma das duas fotos existe, usa ela a qualquer hora (melhor que não trocar nada).
+            val wall = store.wall(if (night) album.nightId else album.dayId) ?: store.wall(if (night) album.dayId else album.nightId)
+                ?: return RotationOutcome.NO_IMAGES
+            val sp = app.getSharedPreferences(SP, Context.MODE_PRIVATE)
+            // Já está aplicada? Então não gasta bateria renderizando de novo (a conferência roda a cada 15 min).
+            if (!force && sp.getString(KEY_DN_LAST_ID, null) == wall.id && sp.getInt(KEY_DN_LAST_REV, -1) == wall.rev) return RotationOutcome.APPLIED
+            if (!shouldContinue()) return RotationOutcome.CANCELLED
+            val target = WallTarget.fromKey(prefs.rotTarget.value)
+            try {
+                if (!Actions.applyWall(app, store, wall, prefs.dockFor(wall), target, shouldContinue)) return RotationOutcome.CANCELLED
+            } catch (e: WallpaperRenderException) {
+                Log.w(TAG, "Imagem inválida no Dia e noite: ${wall.id}", e)
+                return RotationOutcome.FAILED
+            }
+            sp.edit().putString(KEY_DN_LAST_ID, wall.id).putInt(KEY_DN_LAST_REV, wall.rev).commit()   // commit: ver nota em applyLocked
+            Log.i(TAG, "Dia e noite: aplicada a foto de ${if (night) "noite" else "dia"} (${wall.id})")
+            return RotationOutcome.APPLIED
         }
 
         /** Lê do SharedPreferences o que a troca anterior guardou e deixa [pickRotationStart] decidir. */

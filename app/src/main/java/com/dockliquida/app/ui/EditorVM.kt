@@ -243,6 +243,14 @@ class EditorVM(app: Application) : AndroidViewModel(app) {
     fun open(id: String) {
         if (wall?.id == id) { requestRender(); return }               // já está aberto (ex.: voltou do overlay)
         val w = store.wall(id) ?: return
+        // Trocando de wallpaper DENTRO do editor (já havia outro aberto): grava o que estava sendo editado antes de
+        // abrir o novo. Sem isso, ajustes feitos nos últimos 400 ms (o salvamento tem esse atraso) se perderiam.
+        if (wallRef != null) {
+            settleJob?.cancel(); saveJob?.cancel()
+            saveNow()
+            wall?.let { prefs.setLastWall(it.id) }
+            requests.trySend(null)                                   // solta os dados de prévia da foto anterior
+        }
         lockSettleJob?.cancel(); lockVersion++; lockRequests.trySend(null)
         lockConfig = w.lock; lockPreview = null; lockPreviewError = null; lockPreviewVisible = true
         renderVersion++

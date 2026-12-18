@@ -96,14 +96,43 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.zIndex
+import com.dockliquida.app.data.GallerySort
+import com.dockliquida.app.data.filterWalls
+import com.dockliquida.app.data.libraryOrderOf
+import com.dockliquida.app.data.sortWalls
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /*
  * GalleryScreen.kt — galeria fixa e galeria automática (mesma tela, `kind` diferente), no layout da versão anterior:
  *   • Automática: cartão "Importar da galeria fixa" + Slideshow (até 2 álbuns)
  *   • Raiz: "Meus álbuns" (cartões) e "Wallpapers"   • Dentro de um álbum: ações do álbum + imagens
+ *   • Busca por nome, favoritas (♥), ordem (recentes/antigas/nome/minha ordem) e reordenar arrastando
+ *   • Álbum "Dia e noite" (só na automática): 2 fotos, a troca alterna entre elas (veja DayNightCard)
  * Corpo em Material 3; vidro só no botão voltar / ação do topo (rolam por cima da grade, com desfoque).
  */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryScreen(
     kind: Kind,
@@ -136,11 +165,49 @@ fun GalleryScreen(
     var text by remember { mutableStateOf("") }
 
     val album = albums.firstOrNull { it.id == albumId }
-    val shown = wallsByAlbum[album?.id].orEmpty()
+    val albumWallCount = wallsByAlbum[album?.id].orEmpty().size       // total do álbum (sem busca/filtros)
     val phonePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) { uris -> vm.importUris(uris, kind, albumId) }
-    fun addFromPhone() = phonePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    fun addFromPhone() {
+        // O álbum Dia e noite comporta só 2 fotos: se já está cheio, nem abre o seletor.
+        if (vm.store.roomIn(albumId) == 0) {
+            Toast.makeText(ctx, "Este álbum já tem as 2 fotos (dia e noite). Remova uma para trocar.", Toast.LENGTH_LONG).show()
+            return
+        }
+        phonePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+    // Mover as fotos selecionadas para um álbum (ou para "sem álbum"). O Dia e noite só aceita 2.
+    fun moveSelectedTo(target: String?) {
+        val moved = vm.store.assignAlbum(selected, target)
+        if (moved < selected.size) Toast.makeText(ctx, "Só cabem 2 fotos no álbum Dia e noite: $moved movida(s).", Toast.LENGTH_LONG).show()
+        selected = emptySet(); dialog = ""
+    }
 
-    BackHandler(enabled = selected.isNotEmpty() || album != null) { if (selected.isNotEmpty()) selected = emptySet() else albumId = null }
+    // ---- busca, favoritas e ordem da galeria ----
+    val sortKey by vm.prefs.gallerySort.collectAsState()
+    val sortMode = GallerySort.fromKey(sortKey)
+    var query by remember { mutableStateOf("") }                        // texto da busca (procura no nome da foto)
+    var onlyFav by remember { mutableStateOf(false) }                   // true = mostrar só as favoritas
+    val filtering = query.isNotBlank() || onlyFav
+    val wallsById = remember(kindWalls) { kindWalls.associateBy { it.id } }
+    val libraryOrder = remember(allWalls) { libraryOrderOf(allWalls) }
+    // Na raiz, busca e favoritas olham a galeria INTEIRA (inclusive fotos dentro de álbuns); dentro de um álbum, só ele.
+    val pool = remember(kindWalls, wallsByAlbum, album?.id, filtering) {
+        when {
+            album != null -> wallsByAlbum[album.id].orEmpty()
+            filtering -> kindWalls
+            else -> wallsByAlbum[null].orEmpty()
+        }
+    }
+    val sorted = remember(pool, query, onlyFav, sortMode, libraryOrder) { sortWalls(filterWalls(pool, query, onlyFav), sortMode, libraryOrder) }
+
+    // ---- reordenar arrastando ----
+    var reordering by remember { mutableStateOf(false) }                // true = modo "arraste para reordenar"
+    var reorderIds by remember { mutableStateOf(listOf<String>()) }     // a ordem que está sendo montada
+    val shown = if (reordering) reorderIds.mapNotNull { wallsById[it] } else sorted
+
+    BackHandler(enabled = reordering || selected.isNotEmpty() || album != null) {
+        if (reordering) reordering = false else if (selected.isNotEmpty()) selected = emptySet() else albumId = null
+    }
 
     val introClock = remember(kind, albumId) { SystemClock.uptimeMillis() }
     var lastCount by remember { mutableStateOf(0) }
@@ -150,6 +217,50 @@ fun GalleryScreen(
     val density = LocalDensity.current
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val headerHeight = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else topInset + 92.dp
+
+    // ---- estado do arrastar-e-soltar (todas as medidas em pixels) ----
+    // Como funciona: a grade tem 3 fotos por linha, todas do mesmo tamanho. Ao arrastar, medimos quanto o dedo andou
+    // (mais o que a grade rolou) e dividimos pelo tamanho de uma foto + espaçamento: isso diz em que coluna/linha
+    // o dedo está, e a foto arrastada passa a ocupar essa posição na lista.
+    val gridState = rememberLazyGridState()
+    var dragId by remember { mutableStateOf<String?>(null) }            // foto sendo arrastada (null = nenhuma)
+    var dragStartIndex by remember { mutableIntStateOf(0) }             // posição dela na lista quando o arrasto começou
+    var dragDx by remember { mutableFloatStateOf(0f) }                  // quanto o dedo andou na horizontal desde o início
+    var dragDy by remember { mutableFloatStateOf(0f) }                  // ...e na vertical
+    var dragScroll by remember { mutableFloatStateOf(0f) }              // quanto a grade rolou sozinha durante o arrasto
+    var dragStartY by remember { mutableFloatStateOf(0f) }              // altura do dedo na tela quando começou
+    var tileSize by remember { mutableStateOf(IntSize.Zero) }           // tamanho medido de uma foto
+    var gridTopPx by remember { mutableFloatStateOf(0f) }
+    var gridBottomPx by remember { mutableFloatStateOf(0f) }
+    val gapPx = with(density) { 10.dp.toPx() }                          // mesmo espaçamento da grade (Arrangement.spacedBy(10.dp))
+    val allFavSelected = selected.isNotEmpty() && selected.all { wallsById[it]?.favorite == true }
+
+    /** Descobre onde a foto arrastada deve ficar e, se mudou de lugar, atualiza a lista. */
+    fun updateDragTarget() {
+        val id = dragId ?: return
+        val current = reorderIds.indexOf(id)
+        if (current < 0 || tileSize.width == 0) return
+        val stepX = tileSize.width + gapPx
+        val stepY = tileSize.height + gapPx
+        val col = (dragStartIndex % 3 + (dragDx / stepX).roundToInt()).coerceIn(0, 2)               // 3 colunas
+        val row = (dragStartIndex / 3 + ((dragDy + dragScroll) / stepY).roundToInt()).coerceAtLeast(0)
+        val target = (row * 3 + col).coerceIn(0, reorderIds.lastIndex)
+        if (target != current) reorderIds = reorderIds.toMutableList().also { it.removeAt(current); it.add(target, id) }
+    }
+
+    // Rolagem automática: segurando uma foto perto da borda de cima/baixo, a grade rola sozinha.
+    LaunchedEffect(dragId) {
+        if (dragId == null) return@LaunchedEffect
+        val edge = with(density) { 28.dp.toPx() }
+        while (dragId != null) {
+            val fingerY = dragStartY + dragDy                                     // onde o dedo está na tela agora
+            val top = gridTopPx + headerHeightPx + edge
+            val bottom = gridBottomPx - with(density) { bottomPad.toPx() } - edge
+            val speed = when { fingerY < top -> -18f; fingerY > bottom -> 18f; else -> 0f }
+            if (speed != 0f) { dragScroll += gridState.scrollBy(speed); updateDragTarget() }
+            delay(16)
+        }
+    }
 
     GlassScope(
         Modifier.fillMaxSize(),
@@ -162,7 +273,7 @@ fun GalleryScreen(
                         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Voltar", { if (album != null) albumId = null else onBack() })
                             Text(if (kind == Kind.FIXED) "Galeria" else "Galeria automática", Modifier.weight(1f).padding(horizontal = 16.dp), style = MaterialTheme.typography.headlineSmall, maxLines = 1)
-                            GlassAction("Adicionar", { addFromPhone() }, icon = Icons.Rounded.Add)
+                            if (!reordering) GlassAction("Adicionar", { addFromPhone() }, icon = Icons.Rounded.Add)
                         }
                     } else {
                         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -175,6 +286,7 @@ fun GalleryScreen(
                             }
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 GlassAction("Mover", { dialog = "mover" })
+                                GlassAction(if (allFavSelected) "Desfavoritar" else "Favoritar", { vm.store.setFavorite(selected, !allFavSelected); selected = emptySet() })
                                 GlassAction("Excluir", { toDelete = selected })
                             }
                         }
@@ -184,7 +296,10 @@ fun GalleryScreen(
         }
     ) {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(6), modifier = Modifier.fillMaxSize(),
+            columns = GridCells.Fixed(6),
+            state = gridState,
+            userScrollEnabled = !reordering,                    // ao reordenar, o dedo é para arrastar (a grade rola pela borda)
+            modifier = Modifier.fillMaxSize().onGloballyPositioned { val b = it.boundsInRoot(); gridTopPx = b.top; gridBottomPx = b.bottom },
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = headerHeight + 8.dp, bottom = bottomPad + 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -210,7 +325,7 @@ fun GalleryScreen(
                             Text("Slideshow", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                             Text("Até 2 álbuns", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                         }
-                        for (a in albums) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cs.surfaceContainerHighest).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        for (a in albums.filter { !it.dayNight }) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cs.surfaceContainerHighest).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Switch(a.slide, { on -> if (!vm.store.setSlide(a.id, on)) Toast.makeText(ctx, "Máximo de 2 álbuns no slideshow.", Toast.LENGTH_SHORT).show() })
                             Text(a.name, Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1)
                             Text("${wallsByAlbum[a.id].orEmpty().size} imagens", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
@@ -219,6 +334,7 @@ fun GalleryScreen(
                         val slideEmpty = slideAlbums.isNotEmpty() && slideAlbums.all { wallsByAlbum[it.id].isNullOrEmpty() }
                         Text(
                             when {
+                                albums.any { it.dnActive } -> "Dia e noite está ligado: a troca pelo intervalo fica pausada."
                                 slideEmpty -> "Os álbuns marcados estão vazios: a troca automática não vai trocar nada."
                                 slideAlbums.isNotEmpty() -> "Somente os álbuns marcados"
                                 else -> "Todos os wallpapers"
@@ -231,14 +347,20 @@ fun GalleryScreen(
 
             if (album == null) {
                 // ---- raiz: Meus álbuns ----
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                if (!filtering) item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Meus álbuns", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                         FilledTonalButton(onClick = { text = ""; dialog = "novo" }, modifier = Modifier.pressScale()) { Icon(Icons.Rounded.Add, null, Modifier.size(20.dp)); Text("  Novo álbum") }
                     }
                 }
-                if (albums.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("Nenhum álbum ainda.", color = cs.onSurfaceVariant) }
-                itemsIndexed(albums, key = { _, a -> a.id }, contentType = { _, _ -> "album" }, span = { _, _ -> GridItemSpan(3) }) { albumIndex, a ->
+                if (kind == Kind.ROTATION && !filtering) item(span = { GridItemSpan(maxLineSpan) }) {
+                    // Álbum especial: 2 fotos (dia e noite) e a troca automática alterna só entre elas.
+                    OutlinedButton(onClick = { text = "Dia e noite"; dialog = "novoDN" }, modifier = Modifier.fillMaxWidth().pressScale()) {
+                        Text("Novo álbum Dia e noite (2 fotos)")
+                    }
+                }
+                if (!filtering && albums.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("Nenhum álbum ainda.", color = cs.onSurfaceVariant) }
+                itemsIndexed(if (filtering) emptyList() else albums, key = { _, a -> a.id }, contentType = { _, _ -> "album" }, span = { _, _ -> GridItemSpan(3) }) { albumIndex, a ->
                     val albumWalls = wallsByAlbum[a.id].orEmpty()
                     val cover = remember(albumWalls) { albumWalls.minByOrNull { it.addedAt } }
                     val n = albumWalls.size
@@ -248,7 +370,10 @@ fun GalleryScreen(
                                 if (cover != null) Thumb(vm.store.thumb(cover.id), Modifier.fillMaxSize(), revision = cover.rev)
                             }
                             Text(a.name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                            Text("$n imagens", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                            Text(
+                                if (a.dayNight) "Dia e noite · $n/2" + (if (a.dnActive) " · ligado" else "") else "$n imagens",
+                                style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -259,7 +384,10 @@ fun GalleryScreen(
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(album.name, style = MaterialTheme.typography.titleLarge, maxLines = 1)
-                            Text("${shown.size} imagens", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                            Text(
+                                if (album.dayNight) "Dia e noite · $albumWallCount/2" else "$albumWallCount imagens",
+                                style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant
+                            )
                         }
                         Box {
                             FilledTonalIconButton(onClick = { menu = true }, modifier = Modifier.pressScale()) { Icon(Icons.Rounded.MoreVert, "Opções do álbum") }
@@ -295,25 +423,134 @@ fun GalleryScreen(
                 }
             }
 
-            // ---- wallpapers ----
-            item(span = { GridItemSpan(maxLineSpan) }) { Text("Wallpapers", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge) }
+            // ---- (álbum Dia e noite) cartão com os 2 espaços, o modo e os horários ----
+            if (album != null && album.dayNight) item(key = "daynight", span = { GridItemSpan(maxLineSpan) }) {
+                DayNightCard(album, wallsByAlbum[album.id].orEmpty(), vm, sharedDock, Modifier.fillMaxWidth().padding(top = 12.dp))
+            }
+
+            // ---- wallpapers: título + busca + filtros (um item só, com chave fixa para o teclado não fechar ao digitar) ----
+            item(key = "wallsHeader", span = { GridItemSpan(maxLineSpan) }) {
+                var sortMenu by remember { mutableStateOf(false) }
+                Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(if (album == null && filtering) "Resultados (${shown.size})" else "Wallpapers", style = MaterialTheme.typography.titleLarge)
+                    if (reordering) {
+                        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Segure uma foto e arraste para mudar a ordem. Perto da borda a lista rola sozinha.", style = MaterialTheme.typography.bodyMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { reordering = false }) { Text("Cancelar") }
+                                    Button(onClick = {
+                                        vm.store.reorder(reorderIds)                         // grava a ordem na biblioteca
+                                        vm.prefs.setGallerySort(GallerySort.MANUAL.key)      // e passa a mostrar "Minha ordem"
+                                        reordering = false
+                                    }) { Text("Concluir") }
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = query, onValueChange = { query = it.take(40) },
+                            placeholder = { Text("Buscar pelo nome da foto") }, singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Clear, "Limpar busca") } },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = onlyFav, onClick = { onlyFav = !onlyFav }, label = { Text("Favoritas") },
+                                leadingIcon = { Icon(if (onlyFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null, Modifier.size(18.dp)) }
+                            )
+                            Box {
+                                FilterChip(selected = false, onClick = { sortMenu = true }, label = { Text("Ordem: ${sortMode.label}") })
+                                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                                    for (mode in GallerySort.values()) DropdownMenuItem(
+                                        text = { Text(mode.label) },
+                                        onClick = { vm.prefs.setGallerySort(mode.key); sortMenu = false }
+                                    )
+                                }
+                            }
+                            // Reordenar só faz sentido com a lista completa (sem busca/favoritas) e sem seleção em andamento.
+                            if (!filtering && sorted.size > 1 && selected.isEmpty()) {
+                                FilterChip(selected = false, onClick = { reorderIds = sorted.map { it.id }; reordering = true }, label = { Text("Reordenar") })
+                            }
+                        }
+                    }
+                }
+            }
             if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                Text("Nada por aqui ainda. Toque em Adicionar para trazer imagens do aparelho.", color = cs.onSurfaceVariant)
+                Text(
+                    if (filtering) "Nenhuma foto encontrada com esse filtro." else "Nada por aqui ainda. Toque em Adicionar para trazer imagens do aparelho.",
+                    color = cs.onSurfaceVariant
+                )
             }
             itemsIndexed(shown, key = { _, w -> w.id }, contentType = { _, _ -> "wallpaper" }, span = { _, _ -> GridItemSpan(2) }) { index, w ->
                 val on = w.id in selected
+                val isDragged = reordering && dragId == w.id
                 val shape = RoundedCornerShape(20.dp)
                 val borderColor by animateColorAsState(if (on) cs.primary else cs.outlineVariant, tween(180), label = "tileBorderColor")
                 val borderWidth by animateDpAsState(if (on) 3.dp else 1.dp, tween(180), label = "tileBorderWidth")
+                var tileCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                 Box(
-                    Modifier.animateItem().cascadeIn(index, introClock).pressScale(0.96f).aspectRatio(0.62f).clip(shape)
+                    // A foto arrastada não anima o "deslizar para o novo lugar": ela segue o dedo (as outras deslizam normalmente).
+                    Modifier.animateItem(placementSpec = if (isDragged) null else spring<IntOffset>(stiffness = Spring.StiffnessMediumLow))
+                        .cascadeIn(index, introClock)
+                        .onGloballyPositioned { tileCoords = it; if (tileSize != it.size) tileSize = it.size }
+                        // O arrastar vem ANTES (por fora) do deslocamento visual, para o gesto não reiniciar quando a foto muda de lugar.
+                        .then(
+                            if (reordering) Modifier.pointerInput(w.id) {
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        dragId = w.id
+                                        dragStartIndex = reorderIds.indexOf(w.id)
+                                        dragDx = 0f; dragDy = 0f; dragScroll = 0f
+                                        dragStartY = tileCoords?.localToRoot(offset)?.y ?: 0f
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragDx += amount.x; dragDy += amount.y
+                                        updateDragTarget()
+                                    },
+                                    onDragEnd = { dragId = null },
+                                    onDragCancel = { dragId = null }
+                                )
+                            } else Modifier
+                        )
+                        .then(
+                            if (isDragged) Modifier.zIndex(1f).graphicsLayer {
+                                // Mesmo com a foto já no novo lugar da lista, ela continua desenhada embaixo do dedo:
+                                // deslocamento do dedo, menos o quanto o lugar dela mudou, mais o quanto a grade rolou.
+                                val stepX = tileSize.width + gapPx
+                                val stepY = tileSize.height + gapPx
+                                val shiftX = ((index % 3) - (dragStartIndex % 3)) * stepX
+                                val shiftY = ((index / 3) - (dragStartIndex / 3)) * stepY
+                                translationX = dragDx - shiftX
+                                translationY = dragDy + dragScroll - shiftY
+                                scaleX = 1.06f; scaleY = 1.06f; shadowElevation = 24f
+                            } else Modifier
+                        )
+                        .pressScale(0.96f).aspectRatio(0.62f).clip(shape)
                         .border(borderWidth, borderColor, shape)
-                        .combinedClickable(
-                            onClick = { if (selected.isNotEmpty()) selected = if (on) selected - w.id else selected + w.id else onOpen(w.id) },
-                            onLongClick = { selected = if (on) selected - w.id else selected + w.id }
+                        .then(
+                            if (reordering) Modifier else Modifier.combinedClickable(
+                                onClick = { if (selected.isNotEmpty()) selected = if (on) selected - w.id else selected + w.id else onOpen(w.id) },
+                                onLongClick = { selected = if (on) selected - w.id else selected + w.id }
+                            )
                         )
                 ) {
                     WallpaperThumbnail(w, vm.store, sharedDock, Modifier.fillMaxSize())
+                    // ♥ favorita: toque para marcar/desmarcar (no canto de cima à esquerda; o canto direito tem os selos de dock/bloqueio)
+                    if (!reordering) Box(
+                        Modifier.align(Alignment.TopStart).padding(6.dp).size(30.dp).clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .clickable { vm.store.setFavorite(listOf(w.id), !w.favorite) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (w.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            if (w.favorite) "Tirar dos favoritos" else "Marcar como favorita", Modifier.size(18.dp),
+                            tint = if (w.favorite) Color(0xFFFF5A7A) else Color.White
+                        )
+                    }
                     AnimatedVisibility(
                         visible = on,
                         modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
@@ -349,20 +586,28 @@ fun GalleryScreen(
             onDismiss = { pick = "" })
     }
     if (pick == "app") WallPickerDialog("Adicionar ao álbum", allWalls.filter { it.kind == kind && it.albumId != albumId }, vm.store, sharedDock,
-        onConfirm = { ids -> vm.store.assignAlbum(ids, albumId); pick = "" }, onDismiss = { pick = "" })
+        onConfirm = { ids ->
+            val moved = vm.store.assignAlbum(ids, albumId)
+            if (moved < ids.size) Toast.makeText(ctx, "Só cabem 2 fotos no álbum Dia e noite: $moved adicionada(s).", Toast.LENGTH_LONG).show()
+            pick = ""
+        }, onDismiss = { pick = "" })
     if (pick == "fixed") WallPickerDialog("Importar da galeria fixa", allWalls.filter { it.kind == Kind.FIXED }, vm.store, sharedDock,
         onConfirm = { ids -> vm.copyTo(ids, Kind.ROTATION, albumId) { n -> Toast.makeText(ctx, "$n imagem(ns) importada(s).", Toast.LENGTH_SHORT).show() }; pick = "" },
         onDismiss = { pick = "" })
 
     // ---- diálogos ----
     when (dialog) {
-        "novo", "renomear" -> AlertDialog(
+        "novo", "novoDN", "renomear" -> AlertDialog(
             onDismissRequest = { dialog = "" },
-            title = { Text(if (dialog == "novo") "Novo álbum" else "Renomear álbum") },
+            title = { Text(when (dialog) { "novo" -> "Novo álbum"; "novoDN" -> "Novo álbum Dia e noite"; else -> "Renomear álbum" }) },
             text = { OutlinedTextField(text, { text = it.take(40) }, label = { Text("Nome") }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = {
-                    if (dialog == "novo") albumId = vm.store.createAlbum(text, kind).id else album?.let { vm.store.renameAlbum(it.id, text) }
+                    when (dialog) {
+                        "novo" -> albumId = vm.store.createAlbum(text, kind).id
+                        "novoDN" -> albumId = vm.store.createDayNightAlbum(text).id
+                        else -> album?.let { vm.store.renameAlbum(it.id, text) }
+                    }
                     dialog = ""
                 }) { Text("Salvar") }
             },
@@ -372,8 +617,8 @@ fun GalleryScreen(
             onDismissRequest = { dialog = "" }, title = { Text("Mover para o álbum") },
             text = {
                 Column {
-                    TextButton(onClick = { vm.store.assignAlbum(selected, null); selected = emptySet(); dialog = "" }) { Text("Sem álbum") }
-                    for (a in albums) TextButton(onClick = { vm.store.assignAlbum(selected, a.id); selected = emptySet(); dialog = "" }) { Text(a.name) }
+                    TextButton(onClick = { moveSelectedTo(null) }) { Text("Sem álbum") }
+                    for (a in albums) TextButton(onClick = { moveSelectedTo(a.id) }) { Text(if (a.dayNight) "${a.name} (Dia e noite)" else a.name) }
                 }
             },
             confirmButton = {}, dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancelar") } }
