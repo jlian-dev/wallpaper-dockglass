@@ -8,6 +8,8 @@ import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -62,6 +64,12 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
 
     override fun doWork(): Result {
         val prefs = Prefs.get(applicationContext)
+        // Registra a prioridade que o Android dá ao app AGORA (rodando em segundo plano): os Ajustes mostram um aviso se
+        // ela for "rara", que é quando o sistema quase não deixa o app trocar sozinho.
+        runCatching {
+            applicationContext.getSharedPreferences(SP, Context.MODE_PRIVATE).edit()
+                .putInt(KEY_BUCKET, BatteryOptimization.currentBucket(applicationContext)).apply()
+        }
         if (!prefs.rotOn.value) return Result.success() // trabalho antigo pendente após desligar (o ensureScheduled() limpa na próxima abertura)
 
         // "shouldContinue" é consultado ANTES de aplicar: isStopped vira true se o WorkManager cancelou este
@@ -69,12 +77,15 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
         // renderizando e aplicaria o wallpaper mesmo depois de cancelada.
         val outcome = applyNextInternal(applicationContext) { !isStopped && prefs.rotOn.value }
 
-        return when (outcome) {
+        val result = when (outcome) {
             RotationOutcome.APPLIED, RotationOutcome.NO_IMAGES, RotationOutcome.CANCELLED -> Result.success()
             // Falha do sistema (ex.: o Android recusou o wallpaper). Tenta de novo, mas só algumas vezes por ciclo:
             // retry infinito gasta bateria e nunca resolveria um problema permanente.
             RotationOutcome.FAILED -> if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.success()
         }
+        // O despertador do sistema (reforço do WorkManager) é remarcado AGORA, com a hora da última troca já atualizada.
+        runCatching { RotationAlarm.schedule(applicationContext) }
+        return result
     }
 
     companion object {
@@ -88,6 +99,10 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
         private const val KEY_ORDER_REVISION = "orderRevision"
         private const val KEY_ORDER_LAST = "orderLastId"
         private const val KEY_ORDER_NEXT = "orderNextId"
+        private const val KEY_LAST_ROT_AT = "lastRotAt"   // quando a última troca AGENDADA por intervalo aconteceu (base de "já está na hora?")
+        private const val KEY_LAST_AUTO_AT = "lastAutoAt" // quando foi a última troca automática de qualquer tipo (só para mostrar nos Ajustes)
+        private const val TICK_WORK_NAME = "dock_rotation_tick"
+        private const val KEY_BUCKET = "lastBucket"       // prioridade que o Android deu ao app na última vez que a troca rodou em segundo plano
         private const val KEY_DN_LAST_ID = "dnLastId"     // Dia e noite: foto aplicada por último (evita renderizar de novo à toa)
         private const val KEY_DN_LAST_REV = "dnLastRev"   // ...e a "revisão" dela (muda quando a foto é trocada no editor)
         private const val DAY_NIGHT_CHECK_MINUTES = 15L   // menor intervalo que o WorkManager aceita
@@ -99,6 +114,38 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
          * troca está renderizando usa `synchronized(RotationWorker.applyLock) { ... }`.
          */
         internal val applyLock = Any()
+
+        /**
+         * Restrições das tarefas de troca: com bateria baixa o Android adia para depois. Se o usuário liberou o app da
+         * economia de bateria (Ajustes → Troca automática), essa espera também é dispensada.
+         */
+        private fun workConstraints(ctx: Context): Constraints = Constraints.Builder().apply {
+            if (!BatteryOptimization.isIgnoring(ctx)) setRequiresBatteryNotLow(true)
+        }.build()
+
+        /**
+         * Pede uma conferência/troca AGORA (uma vez só). É o que o despertador do sistema chama quando toca.
+         * KEEP: se já há uma conferência na fila, não empilha outra.
+         */
+        internal fun enqueueTick(ctx: Context) {
+            val req = OneTimeWorkRequestBuilder<RotationWorker>()
+                .setConstraints(workConstraints(ctx))
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 15, TimeUnit.MINUTES)
+                .build()
+            WorkManager.getInstance(ctx.applicationContext).enqueueUniqueWork(TICK_WORK_NAME, ExistingWorkPolicy.KEEP, req)
+        }
+
+        /** Quando foi a última troca agendada por intervalo (0 = nunca). */
+        internal fun lastScheduledRotationAt(ctx: Context): Long =
+            ctx.applicationContext.getSharedPreferences(SP, Context.MODE_PRIVATE).getLong(KEY_LAST_ROT_AT, 0L)
+
+        /** Prioridade vista na última execução em segundo plano (-1 = ainda não rodou ou não foi possível saber). */
+        fun lastBackgroundBucket(ctx: Context): Int =
+            ctx.applicationContext.getSharedPreferences(SP, Context.MODE_PRIVATE).getInt(KEY_BUCKET, -1)
+
+        /** Quando foi a última troca automática de qualquer tipo (0 = nunca). Mostrado nos Ajustes. */
+        fun lastAutoAt(ctx: Context): Long =
+            ctx.applicationContext.getSharedPreferences(SP, Context.MODE_PRIVATE).getLong(KEY_LAST_AUTO_AT, 0L)
 
         /** Cria/atualiza o agendamento no WorkManager. `policy` decide o que fazer se já existir um. */
         private fun enqueue(ctx: Context, hours: Int, policy: ExistingPeriodicWorkPolicy) {
@@ -113,11 +160,7 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
                 .setInitialDelay(period, unit)
                 // Renderizar em alta resolução gasta bastante: com bateria baixa o Android adia para depois. Se o usuário
                 // liberou o app da economia de bateria (Ajustes → Troca automática), essa espera também é dispensada.
-                .setConstraints(
-                    Constraints.Builder().apply {
-                        if (!BatteryOptimization.isIgnoring(ctx)) setRequiresBatteryNotLow(true)
-                    }.build()
-                )
+                .setConstraints(workConstraints(ctx))
                 // Se falhar, espera 15 min (linear) entre as tentativas, em vez do padrão de 30 s que martelava o sistema.
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 15, TimeUnit.MINUTES)
                 .build()
@@ -125,10 +168,17 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
         }
 
         /** Liga (ou atualiza) a troca a cada `hours` horas. UPDATE mantém a contagem de tempo do trabalho já existente. */
-        fun schedule(ctx: Context, hours: Int) = enqueue(ctx, hours, ExistingPeriodicWorkPolicy.UPDATE)
+        fun schedule(ctx: Context, hours: Int) {
+            enqueue(ctx, hours, ExistingPeriodicWorkPolicy.UPDATE)
+            RotationAlarm.resetBase(ctx)                            // ligou ou mudou o intervalo: a contagem recomeça agora
+            RotationAlarm.schedule(ctx)                             // e o despertador do sistema acompanha o WorkManager
+        }
 
         fun cancel(ctx: Context) {
-            WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(WORK_NAME)
+            val wm = WorkManager.getInstance(ctx.applicationContext)
+            wm.cancelUniqueWork(WORK_NAME)
+            wm.cancelUniqueWork(TICK_WORK_NAME)
+            RotationAlarm.cancel(ctx)
         }
 
         /** Faz o agendamento refletir as preferências atuais (usado depois de restaurar um backup). */
@@ -155,6 +205,9 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
             val changed = sp.contains(KEY_BATTERY_FREE) && sp.getBoolean(KEY_BATTERY_FREE, free) != free
             enqueue(ctx, prefs.rotHours.value, if (changed) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP)
             sp.edit().putBoolean(KEY_BATTERY_FREE, free).apply()
+            // Reforço: garante que existe um despertador do sistema. Só recria se ele sumiu; abrir o app não dispara nem
+            // adianta nenhuma troca.
+            RotationAlarm.ensureArmed(app)
         }
 
         /** Troca manual ("Trocar agora"): funciona mesmo com o agendamento desativado. */
@@ -165,12 +218,14 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
 
         /**
          * Dia e noite: confere agora se a foto certa para ESTE momento já está aplicada e, se não, aplica.
+         * `force`: aplica mesmo que o app ache que ela já está (usado quando VOCÊ liga o álbum: se nesse meio tempo você
+         * aplicou outro wallpaper na mão, ligar o Dia e noite precisa recolocar a foto certa).
          * Devolve null quando não há álbum Dia e noite ligado (então não mexe em nada: a fila normal não avança).
          */
-        fun syncDayNight(ctx: Context): RotationOutcome? {
+        fun syncDayNight(ctx: Context, force: Boolean = false): RotationOutcome? {
             if (Store.get(ctx.applicationContext).activeDayNight() == null) return null
             if (!Prefs.get(ctx.applicationContext).rotOn.value) return null        // troca automática desligada nos Ajustes
-            return applyNextInternal(ctx, force = false)
+            return applyNextInternal(ctx, force = force)
         }
 
         /** `force`: troca manual ("Trocar agora") sempre renderiza; o agendamento do Dia e noite só renderiza se a foto mudou. */
@@ -194,6 +249,13 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
             val prefs = Prefs.get(app)
             // Álbum Dia e noite ligado: ele manda. A troca alterna só entre as duas fotos dele, sem usar a fila normal.
             store.activeDayNight()?.let { return applyDayNight(app, store, prefs, it, force, shouldContinue) }
+            val sp = app.getSharedPreferences(SP, Context.MODE_PRIVATE)
+            // Duas portas levam até aqui (WorkManager e despertador). Se uma delas já trocou há pouco, a outra não troca de
+            // novo: sem isso o wallpaper mudaria duas vezes no mesmo ciclo. "Trocar agora" (force) ignora essa regra.
+            if (!force && !isRotationDue(System.currentTimeMillis(), sp.getLong(KEY_LAST_ROT_AT, 0L), prefs.rotHours.value)) {
+                Log.i(TAG, "Ainda não está na hora da próxima troca; nada a fazer")
+                return RotationOutcome.APPLIED
+            }
             val eligible = store.rotationQueue()
             val order = prefs.rotationOrder.value
             val manual = order.customQueue(eligible)
@@ -203,7 +265,6 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
                 return RotationOutcome.NO_IMAGES
             }
 
-            val sp = app.getSharedPreferences(SP, Context.MODE_PRIVATE)
             val start = if (manual == null) startIndex(sp, queue) else order.startIndex(
                 queue, sp.getString(KEY_ORDER_REVISION, null), sp.getString(KEY_ORDER_LAST, null),
                 sp.getString(KEY_ORDER_NEXT, null)
@@ -233,6 +294,11 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
                 } else {
                     progress.putString(KEY_ORDER_REVISION, order.revision)
                         .putString(KEY_ORDER_LAST, wall.id).putString(KEY_ORDER_NEXT, queue[next].id)
+                }
+                if (!force) {
+                    // Só as trocas AGENDADAS marcam a hora: trocar na mão não atrasa nem adianta o ciclo automático.
+                    val now = System.currentTimeMillis()
+                    progress.putLong(KEY_LAST_ROT_AT, now).putLong(KEY_LAST_AUTO_AT, now)
                 }
                 progress.commit()
                 Log.i(TAG, "Wallpaper aplicado: ${wall.id} (${index + 1}/${queue.size})")
@@ -269,7 +335,9 @@ class RotationWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, param
                 Log.w(TAG, "Imagem inválida no Dia e noite: ${wall.id}", e)
                 return RotationOutcome.FAILED
             }
-            sp.edit().putString(KEY_DN_LAST_ID, wall.id).putInt(KEY_DN_LAST_REV, wall.rev).commit()   // commit: ver nota em applyLocked
+            val dnEdit = sp.edit().putString(KEY_DN_LAST_ID, wall.id).putInt(KEY_DN_LAST_REV, wall.rev)
+            if (!force) dnEdit.putLong(KEY_LAST_AUTO_AT, System.currentTimeMillis())
+            dnEdit.commit()   // commit: ver nota em applyLocked
             Log.i(TAG, "Dia e noite: aplicada a foto de ${if (night) "noite" else "dia"} (${wall.id})")
             return RotationOutcome.APPLIED
         }

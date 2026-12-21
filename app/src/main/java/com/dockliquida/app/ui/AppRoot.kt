@@ -40,6 +40,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dockliquida.app.data.Kind
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 
@@ -47,6 +62,7 @@ import androidx.compose.animation.core.spring
  * Raiz do app: tema Material 3 + abas + editor em tela cheia.
  * O Liquid Glass aparece em dois lugares: a barra inferior (aqui) e os botões do topo (nas telas).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppRoot() {
     val app: AppVM = viewModel()
@@ -89,6 +105,16 @@ fun AppRoot() {
     val context = LocalContext.current
     var lastExitBack by remember { mutableLongStateOf(0L) }
 
+    // ---- barra inferior que some ao rolar para baixo e volta ao rolar para cima ----
+    var navVisible by remember { mutableStateOf(true) }
+    val imeVisible = WindowInsets.isImeVisible                         // teclado aberto = usuário digitando
+    val imeNow by rememberUpdatedState(imeVisible)
+    val uiDensity = LocalDensity.current
+    // Só passa a valer depois de ~28 dp de rolagem na mesma direção (evita tremidinhas disparando a animação).
+    val navScroll = remember { NavBarScrollConnection(with(uiDensity) { 28.dp.toPx() }, { imeNow }) { navVisible = it } }
+    // Trocou de aba, abriu/fechou o editor ou entrou/saiu de um álbum: a barra volta a aparecer.
+    LaunchedEffect(tab, editing, fixedAlbumId, rotationAlbumId) { navVisible = true }
+
     DockTheme(theme, dynamicColors = dynamicColors, amoled = amoled) {
         CompositionLocalProvider(LocalGlassFull provides glassFull) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
@@ -120,22 +146,36 @@ fun AppRoot() {
                                 }
                             }
                         }
-                        val navSpace = 76.dp                          // espaço reservado para a barra inferior não cobrir o fim da lista
+                        // Espaço no fim das listas para a barra inferior não cobrir o último item: altura da barra + folga + a área
+                        // do sistema (barra de gestos ou 3 botões, que varia de aparelho para aparelho).
+                        // Com a barra escondida, o espaço encolhe suavemente (só afeta o FIM da lista): nada de faixa vazia.
+                        val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        val navSpace by animateDpAsState(
+                            if (navVisible) 56.dp + systemBottom else systemBottom + 12.dp,
+                            tween(300, easing = FastOutSlowInEasing), label = "navSpace"
+                        )
                         val goHome = { openTab("home") }
                         GlassScope(
                             Modifier.fillMaxSize(),
                             chrome = {
-                                // Barra inferior de vidro: o conteúdo (grade de imagens) rola por baixo e fica desfocado
-                                GlassSurface(
-                                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp),
-                                    CircleShape, elevation = 8.dp
+                                // Barra inferior de vidro: o conteúdo (grade de imagens) rola por baixo e fica desfocado.
+                                // AnimatedVisibility: ao sumir, desliza para a borda de baixo enquanto some (fade); ao voltar,
+                                // faz o caminho inverso. O espaço que ela ocupa nunca é "devolvido" ao conteúdo (a barra flutua
+                                // por cima), então nada pula de lugar.
+                                AnimatedVisibility(
+                                    visible = navVisible,
+                                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp),
+                                    enter = slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it * 2 } + fadeIn(tween(220)),
+                                    exit = slideOutVertically(tween(240, easing = FastOutLinearInEasing)) { it * 2 } + fadeOut(tween(180))
                                 ) {
-                                    // Barra fina: ~46 dp de altura, ocupa só o necessário e fica centralizada
-                                    Row(Modifier.padding(horizontal = 6.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        NavItem(tab == "home", Icons.Rounded.Home, "Início") { openTab("home") }
-                                        NavItem(tab == "gallery", DockIcons.Gallery, "Galeria") { openTab("gallery") }
-                                        NavItem(tab == "auto", Icons.Rounded.Refresh, "Auto") { openTab("auto") }
-                                        NavItem(tab == "settings", Icons.Rounded.Settings, "Ajustes") { openTab("settings") }
+                                    GlassSurface(Modifier, CircleShape, elevation = 8.dp) {
+                                        // Barra fina: ~46 dp de altura, ocupa só o necessário e fica centralizada
+                                        Row(Modifier.padding(horizontal = 6.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            NavItem(tab == "home", Icons.Rounded.Home, "Início") { openTab("home") }
+                                            NavItem(tab == "gallery", DockIcons.Gallery, "Galeria") { openTab("gallery") }
+                                            NavItem(tab == "auto", Icons.Rounded.Refresh, "Auto") { openTab("auto") }
+                                            NavItem(tab == "settings", Icons.Rounded.Settings, "Ajustes") { openTab("settings") }
+                                        }
                                     }
                                 }
                             }
@@ -172,7 +212,7 @@ fun AppRoot() {
                                 Modifier.fillMaxSize().graphicsLayer {
                                     alpha = screenOpacity.value
                                     translationX = screenOffset.value * density
-                                }
+                                }.nestedScroll(navScroll)          // ouve a rolagem de qualquer tela (lista, grade, coluna) sem interferir
                             ) {
                                 when (visibleTab) {
                                     "home" -> HomeScreen(app, { editing = it }, navSpace)

@@ -55,7 +55,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 fun SectionCard(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier.fillMaxWidth().padding(vertical = 6.dp),
-        shape = RoundedCornerShape(24.dp),
+        shape = DockShapes.Card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -105,7 +105,7 @@ fun Segmented(options: List<Pair<String, String>>, selected: String?, onSelect: 
         animationSpec = tween(durationMillis = 180),
         label = "segmentPill"
     )
-    Surface(modifier, shape = RoundedCornerShape(22.dp), color = cs.surfaceContainerHighest) {
+    Surface(modifier, shape = DockShapes.Card, color = cs.surfaceContainerHighest) {
         Box(Modifier.padding(4.dp)) {
             // Fundo da seleção: uma única pílula (1/N da largura) que muda de posição.
             Box(Modifier.matchParentSize()) {
@@ -115,7 +115,7 @@ fun Segmented(options: List<Pair<String, String>>, selected: String?, onSelect: 
                         .fillMaxHeight()
                         .align(BiasAlignment(horizontalBias = bias, verticalBias = 0f))
                         .graphicsLayer { alpha = pillAlpha }
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(DockShapes.Tile)
                         .background(cs.primaryContainer)
                 )
             }
@@ -128,7 +128,7 @@ fun Segmented(options: List<Pair<String, String>>, selected: String?, onSelect: 
                         label = "segmentText"
                     )
                     Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                        Modifier.weight(1f).clip(DockShapes.Tile)
                             .clickable { onSelect(key) }.padding(vertical = 12.dp, horizontal = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {

@@ -7,6 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 class DayNightTest {
     private fun min(h: Int, m: Int = 0) = h * 60 + m
@@ -74,6 +76,19 @@ class DayNightTest {
         assertEquals("w2", fixed.dayId)
         assertEquals("w1", fixed.nightId)
     }
+
+    private val utc = TimeZone.getTimeZone("UTC")
+    private fun at(h: Int, m: Int = 0, day: Int = 19): Long =
+        Calendar.getInstance(utc).apply { clear(); set(2026, Calendar.DECEMBER, day, h, m) }.timeInMillis
+
+    @Test fun nextBoundaryIsTodayWhenItIsStillAhead() =
+        assertEquals(at(18), nextDayNightBoundary(at(10), min(6), min(18), utc))
+
+    @Test fun nextBoundaryRollsToTomorrowAfterTheLastOne() =
+        assertEquals(at(6, 0, day = 20), nextDayNightBoundary(at(19), min(6), min(18), utc))
+
+    @Test fun nextBoundaryIsStrictlyInTheFuture() =
+        assertEquals(at(6, 0, day = 20), nextDayNightBoundary(at(18), min(6), min(18), utc))
 
     @Test fun regularAlbumsAreUntouched() {
         val regular = Album("x", "Comum", Kind.ROTATION)

@@ -5,9 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class GalleryOrderTest {
-    private fun wall(id: String, name: String = id, addedAt: Long = 0L, favorite: Boolean = false) = Wall(
+    private fun wall(id: String, name: String = id, addedAt: Long = 0L, favorite: Boolean = false, label: String = "") = Wall(
         id = id, kind = Kind.FIXED, name = name, addedAt = addedAt, albumId = null,
-        origW = 100, origH = 200, outMode = OutMode.DEVICE, outW = 100, outH = 200, dock = GlassParams(), favorite = favorite
+        origW = 100, origH = 200, outMode = OutMode.DEVICE, outW = 100, outH = 200, dock = GlassParams(), favorite = favorite, label = label
     )
 
     @Test fun searchIgnoresAccentsAndCase() {
@@ -16,6 +16,18 @@ class GalleryOrderTest {
         assertEquals(listOf("3"), filterWalls(walls, "  FORTE ", false).map { it.id })
         assertEquals(listOf("1", "2", "3"), filterWalls(walls, "", false).map { it.id })       // busca vazia não filtra
         assertEquals(emptyList<String>(), filterWalls(walls, "uva", false).map { it.id })
+    }
+
+    @Test fun searchUsesTheNameTheUserGaveOtherwiseTheFileName() {
+        val walls = listOf(
+            wall("1", name = "IMG_2034.jpg", label = "Carro vermelho"),      // tem nome: a busca olha o nome, não o arquivo
+            wall("2", name = "pôr do sol.png"),                              // sem nome: cai no nome do arquivo
+            wall("3", name = "foto_carro.jpg", label = "Praia")              // o nome dado vale mais que o do arquivo
+        )
+        assertEquals(listOf("1"), filterWalls(walls, "carro", false).map { it.id })
+        assertEquals(listOf("2"), filterWalls(walls, "por do sol", false).map { it.id })
+        assertEquals(listOf("3"), filterWalls(walls, "praia", false).map { it.id })
+        assertEquals(emptyList<String>(), filterWalls(walls, "img", false).map { it.id })
     }
 
     @Test fun favoritesFilterCombinesWithSearch() {

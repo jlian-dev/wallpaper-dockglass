@@ -56,7 +56,8 @@ data class Wall(
     val rev: Int = 0,              // sobe a cada "Trocar foto" (força a interface a recarregar a miniatura)
     val lock: LockWallpaper? = null,
     val dockEnabled: Boolean = true,
-    val favorite: Boolean = false  // ♥ marcada como favorita na galeria
+    val favorite: Boolean = false, // ♥ marcada como favorita na galeria
+    val label: String = ""         // nome dado pelo usuário: fica escondido na galeria e serve só para a BUSCA
 )
 
 /**
@@ -215,7 +216,8 @@ class Store private constructor(private val app: Context) {
                     dockEnabled = o.optBoolean("dockEnabled", true),
                     lock = o.optJSONObject("lock")?.let { runCatching { lockFromJson(it) }.getOrNull() },   // lock inválido: perde só o bloqueio, não o wallpaper
                     rev = o.optInt("rev", 0),
-                    favorite = o.optBoolean("favorite", false)
+                    favorite = o.optBoolean("favorite", false),
+                    label = o.optString("label", "")
                 )
             }.getOrElse { discarded++; null }
         }
@@ -243,7 +245,7 @@ class Store private constructor(private val app: Context) {
             JSONObject().put("id", w.id).put("kind", w.kind.name).put("name", w.name).put("addedAt", w.addedAt)
                 .put("albumId", w.albumId ?: JSONObject.NULL).put("origW", w.origW).put("origH", w.origH)
                 .put("outMode", w.outMode.name).put("outW", w.outW).put("outH", w.outH).put("dock", w.dock.toJson()).put("rev", w.rev)
-                .put("dockEnabled", w.dockEnabled).put("favorite", w.favorite)
+                .put("dockEnabled", w.dockEnabled).put("favorite", w.favorite).put("label", w.label)
                 .put("lock", w.lock?.toJson() ?: JSONObject.NULL)
         }))
         root.put("albums", JSONArray(_albums.value.map {
@@ -491,6 +493,13 @@ class Store private constructor(private val app: Context) {
         }
     }
 
+    /** Dá um nome à foto (até 40 letras). Vazio = sem nome. O nome não aparece na galeria: só ajuda a achar a foto na busca. */
+    fun setLabel(id: String, label: String) {
+        val clean = label.trim().take(40)
+        _walls.update { list -> list.map { if (it.id == id) it.copy(label = clean) else it } }
+        persist()
+    }
+
     // ---- favoritas e ordem da galeria ----
     fun setFavorite(ids: Collection<String>, on: Boolean) {
         _walls.update { list -> list.map { if (it.id in ids) it.copy(favorite = on) else it } }
@@ -550,9 +559,12 @@ class Store private constructor(private val app: Context) {
         return ok
     }
     fun deleteAlbum(id: String) {                                     // as imagens NÃO são apagadas: só saem do álbum
+        val wasDayNightOn = _albums.value.any { it.id == id && it.dnActive }
         _albums.update { list -> list.filter { it.id != id } }
         _walls.update { list -> list.map { if (it.albumId == id) it.copy(albumId = null) else it } }
         persist()
+        // Se era o Dia e noite LIGADO, o WorkManager estava conferindo a cada 15 min: volta ao intervalo escolhido nos Ajustes.
+        if (wasDayNightOn) RotationWorker.reschedule(app)
     }
 
     /** Imagens que a troca automática deve usar: as dos álbuns de slideshow (se houver) ou todas da galeria automática. */

@@ -1,5 +1,8 @@
 package com.dockliquida.app.data
 
+import java.util.Calendar
+import java.util.TimeZone
+
 /*
  * DayNight.kt
  * --------------------------------------------------------------------------
@@ -45,4 +48,24 @@ internal fun normalizeDayNight(walls: List<Wall>, albums: List<Album>): List<Alb
         if (night == null) night = members.firstOrNull { it != day }
         if (day == album.dayId && night == album.nightId) album else album.copy(dayId = day, nightId = night)
     }
+}
+
+/**
+ * Próximo instante (em milissegundos) em que o dia vira noite ou a noite vira dia, depois de `nowMs`.
+ * Considera hoje e amanhã, então sempre devolve um horário no futuro. É o que o despertador usa para acordar o app
+ * na hora certa em vez de esperar o Android lembrar sozinho.
+ */
+internal fun nextDayNightBoundary(nowMs: Long, dayStartMin: Int, nightStartMin: Int, zone: TimeZone = TimeZone.getDefault()): Long {
+    fun at(minuteOfDay: Int, plusDays: Int): Long {
+        val c = Calendar.getInstance(zone)
+        c.timeInMillis = nowMs
+        c.add(Calendar.DAY_OF_YEAR, plusDays)
+        c.set(Calendar.HOUR_OF_DAY, minuteOfDay / 60)
+        c.set(Calendar.MINUTE, minuteOfDay % 60)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        return c.timeInMillis
+    }
+    return listOf(dayStartMin, nightStartMin).flatMap { listOf(at(it, 0), at(it, 1)) }
+        .filter { it > nowMs }.minOrNull() ?: (nowMs + 15 * 60_000L)
 }

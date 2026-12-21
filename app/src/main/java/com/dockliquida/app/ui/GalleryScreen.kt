@@ -109,7 +109,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -132,6 +134,22 @@ import kotlin.math.roundToInt
  *   • Álbum "Dia e noite" (só na automática): 2 fotos, a troca alterna entre elas (veja DayNightCard)
  * Corpo em Material 3; vidro só no botão voltar / ação do topo (rolam por cima da grade, com desfoque).
  */
+/**
+ * Estado vazio da galeria: título curto, uma frase dizendo o que fazer e (se houver) um botão com a ação óbvia.
+ * Sem ilustrações: só texto e um botão tonal (Material 3), no mesmo estilo do resto da tela.
+ */
+@Composable
+private fun GalleryEmptyState(title: String, message: String, actionLabel: String?, onAction: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        if (actionLabel != null) FilledTonalButton(onClick = onAction, modifier = Modifier.padding(top = 10.dp).pressScale()) { Text(actionLabel) }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryScreen(
@@ -188,6 +206,9 @@ fun GalleryScreen(
     var query by remember { mutableStateOf("") }                        // texto da busca (procura no nome da foto)
     var onlyFav by remember { mutableStateOf(false) }                   // true = mostrar só as favoritas
     val filtering = query.isNotBlank() || onlyFav
+    // Mudou a busca, o filtro ou o álbum: limpa a seleção. Senão fotos que saíram da tela continuariam selecionadas e uma
+    // ação como "Excluir" atingiria fotos que o usuário não está vendo.
+    LaunchedEffect(query, onlyFav, albumId) { selected = emptySet() }
     val wallsById = remember(kindWalls) { kindWalls.associateBy { it.id } }
     val libraryOrder = remember(allWalls) { libraryOrderOf(allWalls) }
     // Na raiz, busca e favoritas olham a galeria INTEIRA (inclusive fotos dentro de álbuns); dentro de um álbum, só ele.
@@ -266,26 +287,32 @@ fun GalleryScreen(
         Modifier.fillMaxSize(),
         chrome = {
             // ---- topo: voltar + título + ação (ou barra de seleção), tudo em vidro, sobre um degradê do fundo ----
-            val bg = cs.background
-            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().onSizeChanged { headerHeightPx = it.height }.background(Brush.verticalGradient(listOf(bg.copy(alpha = 0.96f), bg.copy(alpha = 0f))))) {
+            // Sem fundo: o cabeçalho é transparente e os botões de vidro flutuam sobre a grade, que rola por baixo deles
+            // (o desfoque do vidro mostra o que passa atrás). A altura medida só serve para empurrar o 1º item para baixo.
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().onSizeChanged { headerHeightPx = it.height }) {
                 Crossfade(targetState = selected.isEmpty(), animationSpec = tween(180), label = "galleryTopBar") { normal ->
                     if (normal) {
                         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Voltar", { if (album != null) albumId = null else onBack() })
-                            Text(if (kind == Kind.FIXED) "Galeria" else "Galeria automática", Modifier.weight(1f).padding(horizontal = 16.dp), style = MaterialTheme.typography.headlineSmall, maxLines = 1)
+                            Text(
+                                if (kind == Kind.FIXED) "Galeria" else "Galeria automática", Modifier.weight(1f).padding(horizontal = 16.dp),
+                                // sombra suave: o título agora fica sobre as imagens, então precisa continuar legível
+                                style = MaterialTheme.typography.headlineSmall.copy(shadow = Shadow(Color.Black.copy(alpha = 0.55f), blurRadius = 10f)), maxLines = 1
+                            )
                             if (!reordering) GlassAction("Adicionar", { addFromPhone() }, icon = Icons.Rounded.Add)
                         }
                     } else {
                         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 GlassIconButton(Icons.Rounded.Close, "Cancelar seleção", { selected = emptySet() })
-                                Text("${if (selected.isNotEmpty()) selected.size else lastCount} selecionada(s)", Modifier.weight(1f).padding(start = 16.dp), style = MaterialTheme.typography.titleMedium)
+                                Text("${if (selected.isNotEmpty()) selected.size else lastCount} selecionada(s)", Modifier.weight(1f).padding(start = 16.dp), style = MaterialTheme.typography.titleMedium.copy(shadow = Shadow(Color.Black.copy(alpha = 0.55f), blurRadius = 10f)))
                                 if (selected.size == 1) {
                                     GlassAction("Aplicar", { applyingId = selected.singleOrNull() }, icon = Icons.Rounded.Check)
                                 }
                             }
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 GlassAction("Mover", { dialog = "mover" })
+                                if (selected.size == 1) GlassAction("Nomear", { text = wallsById[selected.first()]?.label.orEmpty(); dialog = "nomear" })
                                 GlassAction(if (allFavSelected) "Desfavoritar" else "Favoritar", { vm.store.setFavorite(selected, !allFavSelected); selected = emptySet() })
                                 GlassAction("Excluir", { toDelete = selected })
                             }
@@ -364,7 +391,7 @@ fun GalleryScreen(
                     val albumWalls = wallsByAlbum[a.id].orEmpty()
                     val cover = remember(albumWalls) { albumWalls.minByOrNull { it.addedAt } }
                     val n = albumWalls.size
-                    Card(Modifier.animateItem().cascadeIn(albumIndex + 1, introClock).fillMaxWidth().pressScale(0.97f).clip(RoundedCornerShape(24.dp)).clickable { albumId = a.id }, shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh)) {
+                    Card(Modifier.animateItem().cascadeIn(albumIndex + 1, introClock).fillMaxWidth().pressScale(0.97f).clip(DockShapes.Card).clickable { albumId = a.id }, shape = DockShapes.Card, colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh)) {
                         Column(Modifier.padding(12.dp)) {
                             Box(Modifier.fillMaxWidth().aspectRatio(1.4f).clip(RoundedCornerShape(16.dp)).background(cs.surfaceVariant)) {
                                 if (cover != null) Thumb(vm.store.thumb(cover.id), Modifier.fillMaxSize(), revision = cover.rev)
@@ -450,7 +477,7 @@ fun GalleryScreen(
                     } else {
                         OutlinedTextField(
                             value = query, onValueChange = { query = it.take(40) },
-                            placeholder = { Text("Buscar pelo nome da foto") }, singleLine = true,
+                            placeholder = { Text("Buscar pelo nome que você deu à foto") }, singleLine = true,
                             leadingIcon = { Icon(Icons.Rounded.Search, null) },
                             trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Clear, "Limpar busca") } },
                             modifier = Modifier.fillMaxWidth()
@@ -477,11 +504,36 @@ fun GalleryScreen(
                     }
                 }
             }
-            if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(
-                    if (filtering) "Nenhuma foto encontrada com esse filtro." else "Nada por aqui ainda. Toque em Adicionar para trazer imagens do aparelho.",
-                    color = cs.onSurfaceVariant
-                )
+            if (shown.isEmpty() && !reordering) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                val q = query.trim()
+                // Cada situação tem a sua mensagem e diz o que fazer em seguida.
+                when {
+                    onlyFav && q.isEmpty() -> GalleryEmptyState(
+                        "Nenhuma favorita ainda", "Toque no ♥ de uma foto para marcá-la. Ela aparece aqui.",
+                        "Ver todas as fotos"
+                    ) { onlyFav = false }
+                    q.isNotEmpty() -> GalleryEmptyState(
+                        "Nenhum resultado para “$q”",
+                        when {
+                            kindWalls.none { it.label.isNotBlank() } ->
+                                "Nenhuma foto tem nome ainda. Selecione uma foto (segure nela) e toque em Nomear para poder achá-la aqui."
+                            onlyFav -> "Nenhuma favorita tem esse nome. Tente outro nome ou veja todas as fotos."
+                            else -> "Confira a escrita ou tente outro nome."
+                        },
+                        "Limpar busca"
+                    ) { query = "" }
+                    album != null -> GalleryEmptyState(
+                        "Este álbum está vazio", "Adicione imagens do aparelho ou mova fotos da galeria para cá.",
+                        "Adicionar imagens"
+                    ) { addFromPhone() }
+                    kindWalls.isNotEmpty() -> GalleryEmptyState(
+                        "Todas as fotos estão em álbuns", "Abra um álbum para vê-las. As fotos sem álbum aparecem aqui.", null
+                    ) {}
+                    else -> GalleryEmptyState(
+                        "Nenhuma imagem ainda", "Adicione imagens do aparelho para criar wallpapers com dock de vidro.",
+                        "Adicionar imagens"
+                    ) { addFromPhone() }
+                }
             }
             itemsIndexed(shown, key = { _, w -> w.id }, contentType = { _, _ -> "wallpaper" }, span = { _, _ -> GridItemSpan(2) }) { index, w ->
                 val on = w.id in selected
@@ -551,6 +603,13 @@ fun GalleryScreen(
                             tint = if (w.favorite) Color(0xFFFF5A7A) else Color.White
                         )
                     }
+                    // Buscando: mostra o nome da foto numa etiqueta, para dar para ver por que ela apareceu no resultado.
+                    if (query.isNotBlank() && w.label.isNotBlank() && !on && !reordering) Text(
+                        w.label,
+                        Modifier.align(Alignment.BottomCenter).padding(8.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
                     AnimatedVisibility(
                         visible = on,
                         modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
@@ -597,15 +656,24 @@ fun GalleryScreen(
 
     // ---- diálogos ----
     when (dialog) {
-        "novo", "novoDN", "renomear" -> AlertDialog(
+        "novo", "novoDN", "renomear", "nomear" -> AlertDialog(
             onDismissRequest = { dialog = "" },
-            title = { Text(when (dialog) { "novo" -> "Novo álbum"; "novoDN" -> "Novo álbum Dia e noite"; else -> "Renomear álbum" }) },
-            text = { OutlinedTextField(text, { text = it.take(40) }, label = { Text("Nome") }, singleLine = true) },
+            title = { Text(when (dialog) { "novo" -> "Novo álbum"; "novoDN" -> "Novo álbum Dia e noite"; "nomear" -> "Nome da foto"; else -> "Renomear álbum" }) },
+            text = {
+                Column {
+                    OutlinedTextField(text, { text = it.take(40) }, label = { Text("Nome") }, singleLine = true)
+                    if (dialog == "nomear") Text(
+                        "O nome fica escondido: aparece só quando você busca. Deixe em branco para tirar o nome.",
+                        Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     when (dialog) {
                         "novo" -> albumId = vm.store.createAlbum(text, kind).id
                         "novoDN" -> albumId = vm.store.createDayNightAlbum(text).id
+                        "nomear" -> { selected.singleOrNull()?.let { vm.store.setLabel(it, text) }; selected = emptySet() }
                         else -> album?.let { vm.store.renameAlbum(it.id, text) }
                     }
                     dialog = ""

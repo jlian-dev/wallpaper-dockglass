@@ -60,6 +60,7 @@ import kotlinx.coroutines.withContext
 import android.widget.Toast
 import android.content.ActivityNotFoundException
 import com.dockliquida.app.system.BatteryOptimization
+import android.text.format.DateUtils
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 
@@ -268,6 +269,36 @@ fun SettingsScreen(vm: AppVM, bottomPad: Dp) {
                     Toast.makeText(ctx, "Abra Ajustes do Android → Bateria e libere o Dock Líquida em segundo plano.", Toast.LENGTH_LONG).show()
                 }
             }
+            // Prova de que a troca funciona com o app fechado: quando foi a última troca feita sozinha.
+            val lastAuto = remember(rotOn, queue, dayNightAlbum?.id) { RotationWorker.lastAutoAt(ctx) }
+            Text(
+                if (lastAuto > 0L) "Última troca automática: ${DateUtils.getRelativeTimeSpanString(lastAuto, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
+                else if (rotOn) "Nenhuma troca automática ainda: a primeira acontece depois do intervalo escolhido."
+                else "Troca automática desligada.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            // Aviso de diagnóstico: o Android está limitando o app? (reconsultado quando a isenção de bateria muda)
+            val limitWarning = remember(batteryFree, lastAuto) { BatteryOptimization.limitWarning(ctx, RotationWorker.lastBackgroundBucket(ctx)) }
+            if (limitWarning != null) Text(limitWarning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            Text(
+                if (BatteryOptimization.isSamsung())
+                    "A troca só acontece quando você abre o app? O Samsung coloca apps parados em \"suspensão\" e eles deixam de trocar o wallpaper. Em Bateria › Limites de uso em segundo plano: desligue \"Colocar apps não usados em suspensão\" e adicione o Dock Líquida em \"Apps que nunca entram em suspensão\". Em Informações do app › Bateria, escolha \"Sem restrições\"."
+                else
+                    "A troca só acontece quando você abre o app? Alguns celulares (Xiaomi, Oppo, Vivo, Huawei…) encerram apps em segundo plano. Deixe a bateria do Dock Líquida em \"Sem restrições\" e ligue \"Inicialização automática\" (quando existir).",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = {
+                    // Tenta a tela do fabricante (Xiaomi: Inicialização automática; Samsung: Bateria); se não abrir, cai nas
+                    // "Informações do app" do Android.
+                    val options = listOfNotNull(
+                        BatteryOptimization.autostartIntent(), BatteryOptimization.samsungBatteryIntent(), BatteryOptimization.appDetailsIntent(ctx)
+                    )
+                    val opened = options.any { intent -> runCatching { ctx.startActivity(intent) }.isSuccess }
+                    if (!opened) Toast.makeText(ctx, "Abra Ajustes do Android → Apps → Dock Líquida → Bateria.", Toast.LENGTH_LONG).show()
+                },
+                modifier = Modifier.fillMaxWidth().pressScale()
+            ) { Text(if (BatteryOptimization.isSamsung()) "Abrir ajustes de bateria do Samsung" else "Liberar segundo plano do aparelho") }
             Text(if (dayNightAlbum != null) "Intervalo (ignorado enquanto o Dia e noite estiver ligado)" else "Intervalo", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Segmented(listOf(6, 12, 24, 48).map { "$it" to "$it h" }, hours.toString(), { p.setRotHours(it.toInt()); if (rotOn) RotationWorker.schedule(ctx, it.toInt()) }, Modifier.fillMaxWidth())
             Text("Aplicar em", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

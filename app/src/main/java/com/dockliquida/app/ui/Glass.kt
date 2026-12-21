@@ -35,6 +35,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -242,42 +243,52 @@ fun GlassSurface(
     val canBlur = Build.VERSION.SDK_INT >= 31 && backdrop != null
     // Só existe no Android 13+; abaixo disso o vidro continua com o desfoque simples de antes.
     val refraction = remember { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GlassRefraction() else null }
-    // Película: leve quando há desfoque real; mais opaca quando o Android não pode refratar o fundo.
-    val tint = if (canBlur) {
-        if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.38f)
+    // Película com transparência VARIÁVEL: um pouco mais clara no alto (onde a luz bate) e mais transparente embaixo,
+    // para o fundo desfocado aparecer sem o vidro virar um botão cinza. Sem desfoque real (Android 8–11), fica mais
+    // opaca para o texto continuar legível.
+    val tintBrush: Brush = if (canBlur) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = if (dark) 0.15f else 0.46f),
+                Color.White.copy(alpha = if (dark) 0.05f else 0.26f)
+            )
+        )
     } else {
-        cs.surfaceContainerHigh.copy(alpha = 0.90f)
+        SolidColor(cs.surfaceContainerHigh.copy(alpha = 0.90f))
     }
-    // Borda direcional: brilho branco no alto, quase apagado no meio e reflexo da cor do tema embaixo.
+    // Contorno fino e direcional: brilho no canto de cima, quase apagado no meio e um reflexo discreto embaixo.
     // Mantém a paleta dinâmica/Material You, sem fixar o azul de outro projeto.
     val rim = Brush.linearGradient(
         colorStops = arrayOf(
-            0f to Color.White.copy(alpha = if (dark) 0.62f else 0.95f),
-            0.40f to Color.White.copy(alpha = if (dark) 0.08f else 0.28f),
-            0.68f to cs.primary.copy(alpha = if (dark) 0.20f else 0.16f),
-            1f to Color.White.copy(alpha = if (dark) 0.34f else 0.72f),
+            0f to Color.White.copy(alpha = if (dark) 0.50f else 0.80f),
+            0.40f to Color.White.copy(alpha = if (dark) 0.05f else 0.18f),
+            0.68f to cs.primary.copy(alpha = if (dark) 0.12f else 0.10f),
+            1f to Color.White.copy(alpha = if (dark) 0.22f else 0.50f),
         )
     )
-    // Reflexo interno suave: dá volume ao vidro sem acrescentar blur ou animação contínua.
+    // Reflexo suave na metade de cima (a "luz do teto"): dá volume sem blur extra nem animação contínua.
     val glassHighlight = Brush.verticalGradient(
         colorStops = arrayOf(
-            0f to Color.White.copy(alpha = if (dark && canBlur) 0.11f else 0.07f),
-            0.48f to Color.Transparent,
-            1f to cs.primary.copy(alpha = if (dark && canBlur) 0.07f else 0.035f),
+            0f to Color.White.copy(alpha = if (dark && canBlur) 0.17f else 0.10f),
+            0.40f to Color.Transparent,
+            1f to cs.primary.copy(alpha = if (dark && canBlur) 0.05f else 0.03f),
         )
     )
-    // Luz que escorre pela parte de DENTRO da borda (mais clara em cima, quase nada embaixo): dá espessura ao vidro.
+    // Fio de luz do topo, logo dentro da borda: brilha em cima e some antes do meio. Só em cima de propósito
+    // (sem luz embaixo), para a borda parecer fina em vez de um aro branco grosso.
     val innerRim = Brush.verticalGradient(
         colorStops = arrayOf(
-            0f to Color.White.copy(alpha = if (dark) 0.30f else 0.70f),
-            0.35f to Color.White.copy(alpha = 0.04f),
-            1f to Color.White.copy(alpha = if (dark) 0.10f else 0.30f),
+            0f to Color.White.copy(alpha = if (dark) 0.34f else 0.75f),
+            0.30f to Color.White.copy(alpha = 0.02f),
+            1f to Color.Transparent,
         )
     )
     Box(
         modifier
             .then(if (onClick != null) Modifier.pressScale(0.95f) else Modifier)
-            .shadow(elevation, shape)
+            // Sombra suave e espalhada (cor preta com pouca opacidade) em vez da sombra dura padrão do Android.
+            // Botões de vidro sem elevação definida ganham uma sombra leve de 3 dp para destacar do fundo.
+            .shadow(if (elevation > 0.dp) elevation else 3.dp, shape, ambientColor = Color.Black.copy(alpha = 0.22f), spotColor = Color.Black.copy(alpha = 0.30f))
             .clip(shape)
             .onGloballyPositioned { pos = it.positionInRoot() }
             .drawWithContent {
@@ -301,30 +312,31 @@ fun GlassSurface(
                     }
                     drawLayer(glassLayer)
                 }
-                drawRect(tint)
+                drawRect(tintBrush)
                 drawRect(glassHighlight)
-                // Fio de luz interno, 1,5 dp para dentro da borda: simula a espessura do vidro.
-                val inset = 1.5.dp.toPx()
+                // Fio de luz do topo, 1 dp para dentro da borda: simula a espessura do vidro.
+                val inset = 1.dp.toPx()
                 drawRoundRect(
                     brush = innerRim,
                     topLeft = Offset(inset, inset),
                     size = Size(size.width - 2 * inset, size.height - 2 * inset),
                     cornerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f)),
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = 0.75.dp.toPx())
                 )
                 drawContent()
             }
-            .border(1.dp, rim, shape)
+            .border(DockDims.GlassEdge, rim, shape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         content = content
     )
 }
 
+
 /** Botão quadrado-arredondado de vidro só com ícone (voltar, ampliar…). Mesmo formato da versão anterior. */
 @Composable
 fun GlassIconButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     GlassSurface(modifier.size(52.dp), RoundedCornerShape(32.dp), onClick = onClick) {
-        Icon(icon, description, Modifier.align(Alignment.Center).size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Icon(icon, description, Modifier.align(Alignment.Center).size(DockDims.IconLarge), tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -333,7 +345,7 @@ fun GlassIconButton(icon: ImageVector, description: String, onClick: () -> Unit,
 fun GlassAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
     GlassSurface(modifier, RoundedCornerShape(26.dp), onClick = onClick) {
         Row(Modifier.padding(horizontal = 20.dp, vertical = 15.dp).align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) { Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)) }
+            if (icon != null) { Icon(icon, null, Modifier.size(DockDims.IconMedium), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)) }
             Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1)
         }
     }
@@ -370,7 +382,7 @@ fun NavItem(on: Boolean, icon: ImageVector, label: String, modifier: Modifier = 
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, label, Modifier.size(22.dp).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value }, tint = tint)
+        Icon(icon, label, Modifier.size(DockDims.IconMedium).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value }, tint = tint)
         if (on) {
             // O nome aparece com um fade enquanto a pílula se alarga.
             val labelAlpha = remember { Animatable(0f) }

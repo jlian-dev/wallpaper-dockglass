@@ -65,10 +65,10 @@ internal fun DayNightCard(album: Album, members: List<Wall>, vm: AppVM, sharedDo
     val nightWall = members.firstOrNull { it.id == album.nightId }
 
     /** Confere agora qual foto deveria estar aplicada e aplica se ainda não estiver (não faz nada se o álbum estiver desligado). */
-    fun syncNow() {
+    fun syncNow(force: Boolean = false) {
         scope.launch {
             // IO (e não Main): renderizar o wallpaper é pesado e bloqueia esperando disco.
-            val result = withContext(Dispatchers.IO) { RotationWorker.syncDayNight(ctx) }
+            val result = withContext(Dispatchers.IO) { RotationWorker.syncDayNight(ctx, force) }
             if (result == RotationOutcome.FAILED) Toast.makeText(ctx, "Não foi possível aplicar o wallpaper agora. Tente novamente.", Toast.LENGTH_SHORT).show()
         }
     }
@@ -92,7 +92,7 @@ internal fun DayNightCard(album: Album, members: List<Wall>, vm: AppVM, sharedDo
                         vm.store.setDayNightActive(album.id, on)
                         if (on && !vm.prefs.rotOn.value) vm.prefs.setRotOn(true)   // sem "Trocar sozinho" ligado nada trocaria
                         RotationWorker.reschedule(ctx)                              // com o Dia e noite, o Android confere a cada ~15 min
-                        if (on) syncNow()                                           // já aplica a foto certa para este momento
+                        if (on) syncNow(force = true)                               // já aplica a foto certa para este momento (mesmo que outra tenha sido aplicada na mão)
                     }
                 })
             }

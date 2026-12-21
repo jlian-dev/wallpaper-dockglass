@@ -145,7 +145,7 @@ internal fun LockScreenPreviewPane(vm: EditorVM, modifier: Modifier = Modifier) 
                 Image(bitmap.asImageBitmap(), "Prévia reduzida do bloqueio",
                     Modifier.size(width, width / ratio)
                         .graphicsLayer { alpha = appear.value; val s = 0.96f + 0.04f * appear.value; scaleX = s; scaleY = s }
-                        .clip(RoundedCornerShape(24.dp)),
+                        .clip(DockShapes.Card),
                     contentScale = ContentScale.FillBounds)
             } else if (error != null) Text(error,
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)

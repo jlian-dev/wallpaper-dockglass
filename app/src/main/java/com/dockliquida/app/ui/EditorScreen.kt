@@ -293,7 +293,7 @@ fun EditorScreen(vm: EditorVM, wallId: String, onClose: () -> Unit, onSwitchWall
                     val labelColor by animateColorAsState(if (active) cs.onPrimaryContainer else cs.onSurface, tween(220), label = "targetText")
                     Surface(
                         onClick = { targetSelected = target },
-                        shape = RoundedCornerShape(18.dp),
+                        shape = DockShapes.Tile,
                         color = rowColor,
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 58.dp).pressScale(0.98f)
                     ) {
@@ -426,7 +426,7 @@ private fun PreviewArea(vm: EditorVM, modifier: Modifier) {
                 } else if (bmp != null) {
                     val g = vm.geometry()
                     val d = LocalDensity.current
-                    val shape = RoundedCornerShape(24.dp)
+                    val shape = DockShapes.Card
                     Image(
                         bmp.asImageBitmap(), "Prévia",
                         Modifier.size(with(d) { (vm.outW * g.scale).toDp() }, with(d) { (vm.outH * g.scale).toDp() })
@@ -453,7 +453,7 @@ private fun EditorSlidingTabs(
     val cs = MaterialTheme.colorScheme
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(22.dp),
+        shape = DockShapes.Card,
         color = cs.surfaceContainerHighest
     ) {
         // Box comum: nao precisamos mais medir a largura em dp, entao BoxWithConstraints saiu.
@@ -479,7 +479,7 @@ private fun EditorSlidingTabs(
                         // BiasAlignment posiciona a pill: -1 esquerda, 0 centro, 1 direita.
                         // Como a pill tem metade da largura, ela vai de uma aba ate a outra.
                         .align(BiasAlignment(horizontalBias = pillBias, verticalBias = 0f))
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(DockShapes.Tile)
                         .background(cs.primaryContainer)
                 )
             }
@@ -500,7 +500,7 @@ private fun EditorSlidingTabs(
                     Box(
                         Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(DockShapes.Tile)
                             // indication = null desliga o ripple/destaque cinza padrão do clique.
                             // Ele era o "fantasma" claro que aparecia por cima da pill durante a troca.
                             // Quem dá o feedback visual agora é só a pill deslizando.
@@ -535,7 +535,7 @@ private fun BasePanel(vm: EditorVM, onSwapPhoto: () -> Unit) {
             .fillMaxWidth()
             .height(44.dp)
             .pressScale(),
-        shape = RoundedCornerShape(24.dp)
+        shape = DockShapes.Card
     ) {
         Icon(
             imageVector = DockIcons.Gallery,
@@ -582,7 +582,7 @@ private fun DockPanel(vm: EditorVM) {
     val enabled = vm.dockEnabled
     Surface(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        shape = RoundedCornerShape(24.dp),
+        shape = DockShapes.Card,
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Row(
@@ -636,7 +636,7 @@ private fun Stepper(label: String, value: Int, onChange: (Int) -> Unit) {
         var typed by remember { mutableStateOf("") }
         Box(
             Modifier.padding(horizontal = 6.dp).width(88.dp).height(48.dp)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, DockShapes.Small)
                 .clickable { typed = value.toString(); editing = true },
             contentAlignment = Alignment.Center
         ) { Text("$value", style = MaterialTheme.typography.bodyLarge) }
@@ -671,7 +671,7 @@ private fun Stepper(label: String, value: Int, onChange: (Int) -> Unit) {
 
 @Composable
 private fun StepBtn(text: String, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, Modifier.size(width = 56.dp, height = 48.dp).pressScale(0.92f), shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(0.dp)) {
+    OutlinedButton(onClick = onClick, Modifier.size(width = 56.dp, height = 48.dp).pressScale(0.92f), shape = DockShapes.Small, contentPadding = PaddingValues(0.dp)) {
         Text(text, fontSize = 15.sp, maxLines = 1)
     }
 }

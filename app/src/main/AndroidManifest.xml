@@ -6,6 +6,8 @@
     <!-- Permite PEDIR ao usuário (em um diálogo do Android) que o app fique fora da economia de bateria; sem isso o
          sistema pode atrasar a troca automática com o app fechado. Ajustes → Troca automática. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Remarcar o despertador da troca automática depois de reiniciar o celular -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Alinhar a dock sobre a tela inicial real (sobreposição) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Só Android 8/9: salvar PNG na pasta Imagens. No Android 10+ não é preciso. -->
@@ -30,5 +32,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Despertador da troca automática: reforço do WorkManager, que o Android costuma adiar com o app fechado.
+             Também refaz o despertador depois de reiniciar, atualizar o app ou mudar a hora/fuso. -->
+        <receiver android:name=".system.RotationAlarmReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

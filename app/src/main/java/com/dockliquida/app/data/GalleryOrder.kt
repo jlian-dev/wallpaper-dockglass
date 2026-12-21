@@ -26,11 +26,14 @@ enum class GallerySort(val key: String, val label: String) {
 internal fun foldText(text: String): String =
     Normalizer.normalize(text, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase().trim()
 
-/** Aplica a busca (pelo nome da foto) e o filtro "só favoritas". Busca vazia não filtra nada. */
+/**
+ * Aplica a busca e o filtro "só favoritas". Busca vazia não filtra nada.
+ * A busca procura no NOME que o usuário deu à foto; se ela ainda não tem nome, usa o nome do arquivo.
+ */
 internal fun filterWalls(walls: List<Wall>, query: String, onlyFavorites: Boolean): List<Wall> {
     val wanted = foldText(query)
     return walls.filter { wall ->
-        (!onlyFavorites || wall.favorite) && (wanted.isEmpty() || foldText(wall.name).contains(wanted))
+        (!onlyFavorites || wall.favorite) && (wanted.isEmpty() || foldText(wall.label.ifBlank { wall.name }).contains(wanted))
     }
 }
 
