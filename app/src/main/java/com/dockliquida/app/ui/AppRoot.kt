@@ -165,8 +165,8 @@ fun AppRoot() {
                                 AnimatedVisibility(
                                     visible = navVisible,
                                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp),
-                                    enter = slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it * 2 } + fadeIn(tween(220)),
-                                    exit = slideOutVertically(tween(240, easing = FastOutLinearInEasing)) { it * 2 } + fadeOut(tween(180))
+                                    enter = slideInVertically(tween(450, easing = FastOutSlowInEasing)) { it * 2 } + fadeIn(tween(330)),
+                                    exit = slideOutVertically(tween(360, easing = FastOutLinearInEasing)) { it * 2 } + fadeOut(tween(270))
                                 ) {
                                     GlassSurface(Modifier, CircleShape, elevation = 8.dp) {
                                         // Barra fina: ~46 dp de altura, ocupa só o necessário e fica centralizada
